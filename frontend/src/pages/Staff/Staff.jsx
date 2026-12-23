@@ -14,6 +14,8 @@ import {
   Phone,
   Mail,
   MapPin,
+  Building2,
+  Check
 } from "lucide-react";
 import api from "../../services/api";
 import "./Staff.css";
@@ -24,7 +26,7 @@ const emptyForm = {
   phone: "",
   password: "",
   role: "cashier",
-  branch_id: "",
+  branch_ids: []
 };
 
 function Staff() {
@@ -48,7 +50,7 @@ function Staff() {
 
       const [staffResponse, branchResponse] = await Promise.all([
         api.get("/staff"),
-        api.get("/branches"),
+        api.get("/branches")
       ]);
 
       setStaff(staffResponse.data.staff || []);
@@ -56,7 +58,8 @@ function Staff() {
     } catch (err) {
       console.error("Staff loading error:", err);
       setError(
-        err.response?.data?.message || "Unable to load staff information."
+        err.response?.data?.message ||
+        "Unable to load staff information."
       );
     } finally {
       setLoading(false);
@@ -67,6 +70,12 @@ function Staff() {
     loadData();
   }, []);
 
+  const activeBranches = branches.filter(
+    (branch) =>
+      branch.is_active === true ||
+      Number(branch.is_active) === 1
+  );
+
   const activeStaff = staff.filter(
     (member) => member.status === "active"
   ).length;
@@ -75,14 +84,44 @@ function Staff() {
     (member) => member.status === "suspended"
   ).length;
 
+  const getMemberBranches = (member) => {
+    if (Array.isArray(member.branches) && member.branches.length) {
+      return member.branches;
+    }
+
+    if (member.branch_id) {
+      const branch = branches.find(
+        (item) => String(item.id) === String(member.branch_id)
+      );
+
+      return branch ? [{
+        branch_id: String(branch.id),
+        branch_code: branch.branch_code,
+        branch_name: branch.branch_name,
+        city: branch.city,
+        state: branch.state
+      }] : [];
+    }
+
+    return [];
+  };
+
   const filteredStaff = staff.filter((member) => {
     const searchText = search.toLowerCase();
+    const memberBranches = getMemberBranches(member);
+
+    const branchText = memberBranches
+      .map((branch) =>
+        `${branch.branch_name || ""} ${branch.branch_code || ""}`
+      )
+      .join(" ")
+      .toLowerCase();
 
     const matchesSearch =
       (member.name || "").toLowerCase().includes(searchText) ||
       (member.email || "").toLowerCase().includes(searchText) ||
       (member.phone || "").toLowerCase().includes(searchText) ||
-      (member.branch_name || "").toLowerCase().includes(searchText);
+      branchText.includes(searchText);
 
     const matchesRole =
       roleFilter === "all" || member.role === roleFilter;
@@ -97,7 +136,7 @@ function Staff() {
     setEditingStaff(null);
     setForm({
       ...emptyForm,
-      branch_id: branches[0]?.id?.toString() || "",
+      branch_ids: []
     });
     setMessage("");
     setError("");
@@ -105,6 +144,8 @@ function Staff() {
   };
 
   const openEditModal = (member) => {
+    const assignedBranches = getMemberBranches(member);
+
     setEditingStaff(member);
     setForm({
       name: member.name || "",
@@ -112,8 +153,11 @@ function Staff() {
       phone: member.phone || "",
       password: "",
       role: member.role || "cashier",
-      branch_id: member.branch_id?.toString() || "",
+      branch_ids: assignedBranches.map((branch) =>
+        String(branch.branch_id)
+      )
     });
+
     setMessage("");
     setError("");
     setModalOpen(true);
@@ -121,44 +165,77 @@ function Staff() {
 
   const closeModal = () => {
     if (saving) return;
+
     setModalOpen(false);
     setEditingStaff(null);
     setForm(emptyForm);
+    setError("");
   };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
+
     setForm((previous) => ({
       ...previous,
-      [name]: value,
+      [name]: value
     }));
+  };
+
+  const toggleBranch = (branchId) => {
+    const id = String(branchId);
+
+    setForm((previous) => {
+      const alreadySelected = previous.branch_ids.includes(id);
+
+      return {
+        ...previous,
+        branch_ids: alreadySelected
+          ? previous.branch_ids.filter((item) => item !== id)
+          : [...previous.branch_ids, id]
+      };
+    });
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
 
+    if (form.branch_ids.length === 0) {
+      setError("Please select at least one branch.");
+      return;
+    }
+
     try {
       setSaving(true);
       setError("");
+
+      const selectedBranchIds = form.branch_ids.map(Number);
 
       const payload = {
         name: form.name.trim(),
         email: form.email.trim(),
         phone: form.phone.trim(),
         role: form.role,
-        branch_id: Number(form.branch_id),
+        branch_ids: selectedBranchIds,
+
+        // Keep the first branch for compatibility
+        // with existing single-branch backend logic.
+        branch_id: selectedBranchIds[0]
       };
 
       if (!editingStaff) {
         payload.password = form.password;
         await api.post("/staff", payload);
       } else {
-        await api.put(`/staff/${editingStaff.user_id}`, payload);
+        await api.put(
+          `/staff/${editingStaff.user_id}`,
+          payload
+        );
       }
 
       setModalOpen(false);
       setEditingStaff(null);
       setForm(emptyForm);
+
       setMessage(
         editingStaff
           ? "Staff details updated successfully."
@@ -169,7 +246,8 @@ function Staff() {
     } catch (err) {
       console.error("Staff save error:", err);
       setError(
-        err.response?.data?.message || "Unable to save staff information."
+        err.response?.data?.message ||
+        "Unable to save staff information."
       );
     } finally {
       setSaving(false);
@@ -181,7 +259,9 @@ function Staff() {
       member.status === "active" ? "suspended" : "active";
 
     const confirmed = window.confirm(
-      `Are you sure you want to ${newStatus === "active" ? "activate" : "suspend"} ${member.name}?`
+      `Are you sure you want to ${
+        newStatus === "active" ? "activate" : "suspend"
+      } ${member.name}?`
     );
 
     if (!confirmed) return;
@@ -190,19 +270,23 @@ function Staff() {
       setError("");
       setMessage("");
 
-      await api.patch(`/staff/${member.user_id}/status`, {
-        status: newStatus,
-      });
+      await api.patch(
+        `/staff/${member.user_id}/status`,
+        { status: newStatus }
+      );
 
       setMessage(
-        `${member.name} has been ${newStatus === "active" ? "activated" : "suspended"}.`
+        `${member.name} has been ${
+          newStatus === "active" ? "activated" : "suspended"
+        }.`
       );
 
       await loadData();
     } catch (err) {
       console.error("Staff status error:", err);
       setError(
-        err.response?.data?.message || "Unable to update staff status."
+        err.response?.data?.message ||
+        "Unable to update staff status."
       );
     }
   };
@@ -213,7 +297,7 @@ function Staff() {
       cashier: "Cashier",
       captain: "Captain",
       kitchen: "Kitchen Staff",
-      staff: "General Staff",
+      staff: "General Staff"
     };
 
     return labels[role] || role;
@@ -239,7 +323,10 @@ function Staff() {
           </p>
         </div>
 
-        <button className="staff-primary-button" onClick={openAddModal}>
+        <button
+          className="staff-primary-button"
+          onClick={openAddModal}
+        >
           <UserPlus size={18} />
           Add Staff Member
         </button>
@@ -248,7 +335,10 @@ function Staff() {
       {message && (
         <div className="staff-alert staff-alert-success">
           {message}
-          <button onClick={() => setMessage("")} aria-label="Dismiss">
+          <button
+            onClick={() => setMessage("")}
+            aria-label="Dismiss"
+          >
             <X size={16} />
           </button>
         </div>
@@ -257,7 +347,10 @@ function Staff() {
       {error && !modalOpen && (
         <div className="staff-alert staff-alert-error">
           {error}
-          <button onClick={() => setError("")} aria-label="Dismiss">
+          <button
+            onClick={() => setError("")}
+            aria-label="Dismiss"
+          >
             <X size={16} />
           </button>
         </div>
@@ -365,7 +458,7 @@ function Staff() {
                 <th>EMPLOYEE</th>
                 <th>CONTACT</th>
                 <th>ROLE</th>
-                <th>BRANCH</th>
+                <th>ASSIGNED BRANCHES</th>
                 <th>STATUS</th>
                 <th>ACTIONS</th>
               </tr>
@@ -387,87 +480,106 @@ function Staff() {
                   </td>
                 </tr>
               ) : (
-                filteredStaff.map((member) => (
-                  <tr key={member.user_id}>
-                    <td>
-                      <div className="staff-employee">
-                        <div className="staff-avatar">
-                          {(member.name || "U").charAt(0).toUpperCase()}
+                filteredStaff.map((member) => {
+                  const memberBranches = getMemberBranches(member);
+
+                  return (
+                    <tr key={member.user_id}>
+                      <td>
+                        <div className="staff-employee">
+                          <div className="staff-avatar">
+                            {(member.name || "U")
+                              .charAt(0)
+                              .toUpperCase()}
+                          </div>
+                          <div>
+                            <strong>{member.name}</strong>
+                            <span>Staff ID: {member.user_id}</span>
+                          </div>
                         </div>
-                        <div>
-                          <strong>{member.name}</strong>
-                          <span>Staff ID: {member.user_id}</span>
+                      </td>
+
+                      <td>
+                        <div className="staff-contact">
+                          <span>
+                            <Mail size={14} />
+                            {member.email}
+                          </span>
+                          <span>
+                            <Phone size={14} />
+                            {member.phone || "Not provided"}
+                          </span>
                         </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td>
-                      <div className="staff-contact">
-                        <span>
-                          <Mail size={14} />
-                          {member.email}
+                      <td>
+                        <span className="staff-role">
+                          {getRoleLabel(member.role)}
                         </span>
-                        <span>
-                          <Phone size={14} />
-                          {member.phone || "Not provided"}
-                        </span>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td>
-                      <span className="staff-role">
-                        {getRoleLabel(member.role)}
-                      </span>
-                    </td>
+                      <td>
+                        <div className="staff-branch-list">
+                          {memberBranches.length > 0 ? (
+                            memberBranches.map((branch) => (
+                              <span
+                                className="staff-branch-chip"
+                                key={branch.branch_id}
+                              >
+                                <MapPin size={13} />
+                                {branch.branch_name}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="staff-no-branch">
+                              Not assigned
+                            </span>
+                          )}
+                        </div>
+                      </td>
 
-                    <td>
-                      <div className="staff-branch">
-                        <MapPin size={15} />
-                        {member.branch_name || "Not assigned"}
-                      </div>
-                    </td>
-
-                    <td>
-                      <span
-                        className={`staff-status ${
-                          member.status === "active"
-                            ? "status-active"
-                            : "status-suspended"
-                        }`}
-                      >
-                        {member.status}
-                      </span>
-                    </td>
-
-                    <td>
-                      <div className="staff-actions">
-                        <button
-                          className="staff-edit-button"
-                          onClick={() => openEditModal(member)}
-                          title="Edit staff"
-                        >
-                          <Pencil size={16} />
-                        </button>
-
-                        <button
-                          className={`staff-status-button ${
+                      <td>
+                        <span
+                          className={`staff-status ${
                             member.status === "active"
-                              ? "suspend-action"
-                              : "activate-action"
+                              ? "status-active"
+                              : "status-suspended"
                           }`}
-                          onClick={() => toggleStatus(member)}
-                          title={
-                            member.status === "active"
-                              ? "Suspend staff"
-                              : "Activate staff"
-                          }
                         >
-                          <Power size={16} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          {member.status}
+                        </span>
+                      </td>
+
+                      <td>
+                        <div className="staff-actions">
+                          <button
+                            className="staff-edit-button"
+                            onClick={() => openEditModal(member)}
+                            title="Edit staff"
+                          >
+                            <Pencil size={16} />
+                          </button>
+
+                          <button
+                            className={`staff-status-button ${
+                              member.status === "active"
+                                ? "suspend-action"
+                                : "activate-action"
+                            }`}
+                            onClick={() => toggleStatus(member)}
+                            title={
+                              member.status === "active"
+                                ? "Suspend staff"
+                                : "Activate staff"
+                            }
+                          >
+                            <Power size={16} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -479,7 +591,10 @@ function Staff() {
       </section>
 
       {modalOpen && (
-        <div className="staff-modal-overlay" onClick={closeModal}>
+        <div
+          className="staff-modal-overlay"
+          onClick={closeModal}
+        >
           <div
             className="staff-modal"
             onClick={(e) => e.stopPropagation()}
@@ -487,16 +602,21 @@ function Staff() {
             <div className="staff-modal-header">
               <div>
                 <h2>
-                  {editingStaff ? "Edit Staff Member" : "Add Staff Member"}
+                  {editingStaff
+                    ? "Edit Staff Member"
+                    : "Add Staff Member"}
                 </h2>
                 <p>
                   {editingStaff
-                    ? "Update employee information and role."
-                    : "Enter the details of your new employee."}
+                    ? "Update employee information, role and branch assignments."
+                    : "Enter employee details and select their branches."}
                 </p>
               </div>
 
-              <button onClick={closeModal} disabled={saving}>
+              <button
+                onClick={closeModal}
+                disabled={saving}
+              >
                 <X size={21} />
               </button>
             </div>
@@ -573,25 +693,71 @@ function Staff() {
                     <option value="staff">General Staff</option>
                   </select>
                 </label>
+              </div>
 
-                <label>
-                  Assigned Branch *
-                  <select
-                    name="branch_id"
-                    value={form.branch_id}
-                    onChange={handleChange}
-                    required
-                  >
-                    <option value="">Select a branch</option>
-                    {branches
-                      .filter((branch) => Number(branch.is_active) === 1)
-                      .map((branch) => (
-                        <option key={branch.id} value={branch.id}>
-                          {branch.branch_name} ({branch.branch_code})
-                        </option>
-                      ))}
-                  </select>
-                </label>
+              <div className="staff-branch-selection">
+                <div className="staff-branch-selection-heading">
+                  <div>
+                    <strong>Assign Branches *</strong>
+                    <p>
+                      Select every branch where this employee can work.
+                    </p>
+                  </div>
+                  <span>
+                    {form.branch_ids.length} selected
+                  </span>
+                </div>
+
+                <div className="staff-branch-options">
+                  {activeBranches.length === 0 ? (
+                    <p className="staff-no-branches">
+                      No active branches available.
+                    </p>
+                  ) : (
+                    activeBranches.map((branch) => {
+                      const selected = form.branch_ids.includes(
+                        String(branch.id)
+                      );
+
+                      return (
+                        <label
+                          key={branch.id}
+                          className={`staff-branch-option ${
+                            selected ? "selected" : ""
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={() => toggleBranch(branch.id)}
+                          />
+
+                          <span className="staff-branch-checkbox">
+                            {selected && <Check size={14} />}
+                          </span>
+
+                          <span className="staff-branch-option-icon">
+                            <Building2 size={18} />
+                          </span>
+
+                          <span className="staff-branch-option-details">
+                            <strong>{branch.branch_name}</strong>
+                            <small>
+                              {branch.branch_code}
+                              {branch.city ? ` · ${branch.city}` : ""}
+                            </small>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+
+                {form.branch_ids.length === 0 && (
+                  <p className="staff-branch-warning">
+                    Select at least one branch to continue.
+                  </p>
+                )}
               </div>
 
               <div className="staff-form-note">
@@ -613,7 +779,7 @@ function Staff() {
                 <button
                   type="submit"
                   className="staff-primary-button"
-                  disabled={saving}
+                  disabled={saving || form.branch_ids.length === 0}
                 >
                   {saving
                     ? "Saving..."

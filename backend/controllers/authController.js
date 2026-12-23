@@ -1,4 +1,3 @@
-
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
@@ -34,6 +33,68 @@ function createToken(userId, membership = null) {
   return jwt.sign(payload, process.env.JWT_SECRET, {
     expiresIn: "1h",
   });
+}
+// ======================================================
+// LOAD ASSIGNED BRANCHES FOR MEMBERSHIPS
+// ======================================================
+
+async function attachMembershipBranches(pool, userId, memberships) {
+  if (!memberships || memberships.length === 0) {
+    return [];
+  }
+
+  const result = await pool.request().input("userId", sql.BigInt, userId)
+    .query(`
+      SELECT
+        rm.id AS membership_id,
+        b.id AS branch_id,
+        b.branch_code,
+        b.branch_name,
+        b.city,
+        b.state
+      FROM restaurant_memberships rm
+
+      LEFT JOIN membership_branches mb
+        ON mb.membership_id = rm.id
+       AND mb.restaurant_id = rm.restaurant_id
+
+      INNER JOIN branches b
+        ON b.restaurant_id = rm.restaurant_id
+       AND b.is_active = 1
+       AND (
+            rm.role = 'owner'
+            OR b.id = mb.branch_id
+       )
+
+      WHERE rm.user_id = @userId
+        AND rm.status = 'active'
+
+      ORDER BY b.branch_name ASC
+    `);
+
+  const branchMap = new Map();
+
+  for (const branch of result.recordset) {
+    const membershipKey = String(branch.membership_id);
+
+    if (!branchMap.has(membershipKey)) {
+      branchMap.set(membershipKey, []);
+    }
+
+    branchMap.get(membershipKey).push({
+      branch_id: branch.branch_id,
+      branch_code: branch.branch_code,
+      branch_name: branch.branch_name,
+      city: branch.city,
+      state: branch.state,
+    });
+  }
+
+  return memberships.map((membership) => ({
+    ...membership,
+    branches: branchMap.get(String(membership.membership_id)) || [],
+    hasAllBranchAccess: membership.role === "owner",
+  }));
 }
 
 function setAuthCookie(res, token) {
@@ -207,6 +268,8 @@ exports.register = async (req, res) => {
       branch_id: null,
       restaurant_name: restaurantName.trim(),
       restaurant_slug: slug,
+      branches: [],
+      hasAllBranchAccess: true,
     };
 
     await transaction.commit();
@@ -231,7 +294,6 @@ exports.register = async (req, res) => {
       },
       activeMembership: ownerMembership,
     });
-
   } catch (error) {
     await rollbackSafely(transaction);
 
@@ -264,8 +326,7 @@ exports.login = async (req, res) => {
 
     const userResult = await pool
       .request()
-      .input("email", sql.NVarChar(190), email.trim().toLowerCase())
-      .query(`
+      .input("email", sql.NVarChar(190), email.trim().toLowerCase()).query(`
         SELECT TOP (1)
           id,
           name,
@@ -292,10 +353,7 @@ exports.login = async (req, res) => {
       });
     }
 
-    const passwordMatches = await bcrypt.compare(
-      password,
-      user.password_hash
-    );
+    const passwordMatches = await bcrypt.compare(password, user.password_hash);
 
     if (!passwordMatches) {
       return res.status(401).json({
@@ -307,8 +365,7 @@ exports.login = async (req, res) => {
     // IMPORTANT: Return membership_id for every restaurant.
     const membershipResult = await pool
       .request()
-      .input("userId", sql.BigInt, user.id)
-      .query(`
+      .input("userId", sql.BigInt, user.id).query(`
         SELECT
           rm.id AS membership_id,
           rm.restaurant_id,
@@ -325,7 +382,11 @@ exports.login = async (req, res) => {
         ORDER BY rm.id ASC
       `);
 
-    const memberships = membershipResult.recordset;
+    const memberships = await attachMembershipBranches(
+      pool,
+      user.id,
+      membershipResult.recordset,
+    );
 
     if (memberships.length === 0) {
       return res.status(403).json({
@@ -348,7 +409,6 @@ exports.login = async (req, res) => {
       },
       memberships,
     });
-
   } catch (error) {
     console.error("Login error:", error.message);
 
@@ -380,8 +440,7 @@ exports.selectMembership = async (req, res) => {
     const result = await pool
       .request()
       .input("membershipId", sql.BigInt, membershipId)
-      .input("userId", sql.BigInt, req.user.userId)
-      .query(`
+      .input("userId", sql.BigInt, req.user.userId).query(`
         SELECT
           rm.id AS membership_id,
           rm.restaurant_id,
@@ -411,6 +470,12 @@ exports.selectMembership = async (req, res) => {
 
     const membership = result.recordset[0];
 
+    const [membershipWithBranches] = await attachMembershipBranches(
+      pool,
+      req.user.userId,
+      [membership],
+    );
+
     // Issue a new JWT containing verified membership context.
     const token = createToken(req.user.userId, membership);
     setAuthCookie(res, token);
@@ -418,9 +483,9 @@ exports.selectMembership = async (req, res) => {
     return res.json({
       success: true,
       message: "Workspace selected successfully.",
-      activeMembership: membership,
+      activeMembership: membershipWithBranches,
     });
-
+    
   } catch (error) {
     console.error("Membership selection error:", error.message);
 
@@ -442,8 +507,7 @@ exports.me = async (req, res) => {
 
     const userResult = await pool
       .request()
-      .input("userId", sql.BigInt, req.user.userId)
-      .query(`
+      .input("userId", sql.BigInt, req.user.userId).query(`
         SELECT
           id,
           name,
@@ -462,8 +526,7 @@ exports.me = async (req, res) => {
 
     const membershipResult = await pool
       .request()
-      .input("userId", sql.BigInt, req.user.userId)
-      .query(`
+      .input("userId", sql.BigInt, req.user.userId).query(`
         SELECT
           rm.id AS membership_id,
           rm.restaurant_id,
@@ -480,14 +543,16 @@ exports.me = async (req, res) => {
         ORDER BY rm.id ASC
       `);
 
-    const memberships = membershipResult.recordset;
-
+    const memberships = await attachMembershipBranches(
+      pool,
+      req.user.userId,
+      membershipResult.recordset,
+    );
     // Restore the membership stored in the JWT.
     const activeMembership = req.user.membershipId
       ? memberships.find(
           (membership) =>
-            String(membership.membership_id) ===
-            String(req.user.membershipId)
+            String(membership.membership_id) === String(req.user.membershipId),
         ) || null
       : null;
 
@@ -497,7 +562,6 @@ exports.me = async (req, res) => {
       memberships,
       activeMembership,
     });
-
   } catch (error) {
     console.error("User lookup error:", error.message);
 
@@ -542,8 +606,7 @@ exports.checkResetEmail = async (req, res) => {
 
     const userResult = await pool
       .request()
-      .input("email", sql.NVarChar(190), normalizedEmail)
-      .query(`
+      .input("email", sql.NVarChar(190), normalizedEmail).query(`
         SELECT TOP (1)
           id,
           email,
@@ -564,15 +627,9 @@ exports.checkResetEmail = async (req, res) => {
 
     const otp = crypto.randomInt(100000, 1000000).toString();
 
-    const otpHash = crypto
-      .createHash("sha256")
-      .update(otp)
-      .digest("hex");
+    const otpHash = crypto.createHash("sha256").update(otp).digest("hex");
 
-    await pool
-      .request()
-      .input("userId", sql.BigInt, user.id)
-      .query(`
+    await pool.request().input("userId", sql.BigInt, user.id).query(`
         DELETE FROM password_reset_otps
         WHERE user_id = @userId
       `);
@@ -581,8 +638,7 @@ exports.checkResetEmail = async (req, res) => {
       .request()
       .input("userId", sql.BigInt, user.id)
       .input("email", sql.NVarChar(190), user.email)
-      .input("otpHash", sql.NVarChar(255), otpHash)
-      .query(`
+      .input("otpHash", sql.NVarChar(255), otpHash).query(`
         INSERT INTO password_reset_otps (
           user_id,
           email,
@@ -624,12 +680,8 @@ exports.checkResetEmail = async (req, res) => {
           </div>
         `,
       });
-
     } catch (emailError) {
-      await pool
-        .request()
-        .input("otpId", sql.Int, otpId)
-        .query(`
+      await pool.request().input("otpId", sql.Int, otpId).query(`
           DELETE FROM password_reset_otps
           WHERE id = @otpId
         `);
@@ -641,7 +693,6 @@ exports.checkResetEmail = async (req, res) => {
       success: true,
       message: "OTP sent successfully to your registered email.",
     });
-
   } catch (error) {
     console.error("Password reset OTP error:", error.message);
 
@@ -681,8 +732,7 @@ exports.verifyResetOTP = async (req, res) => {
 
     const result = await pool
       .request()
-      .input("email", sql.NVarChar(190), normalizedEmail)
-      .query(`
+      .input("email", sql.NVarChar(190), normalizedEmail).query(`
         SELECT TOP (1)
           id,
           user_id,
@@ -719,10 +769,7 @@ exports.verifyResetOTP = async (req, res) => {
     }
 
     if (new Date(resetRecord.expires_at) <= new Date()) {
-      await pool
-        .request()
-        .input("otpId", sql.Int, resetRecord.id)
-        .query(`
+      await pool.request().input("otpId", sql.Int, resetRecord.id).query(`
           DELETE FROM password_reset_otps
           WHERE id = @otpId
         `);
@@ -746,10 +793,7 @@ exports.verifyResetOTP = async (req, res) => {
       crypto.timingSafeEqual(submittedBuffer, storedBuffer);
 
     if (!isMatch) {
-      await pool
-        .request()
-        .input("otpId", sql.Int, resetRecord.id)
-        .query(`
+      await pool.request().input("otpId", sql.Int, resetRecord.id).query(`
           UPDATE password_reset_otps
           SET attempts = attempts + 1
           WHERE id = @otpId
@@ -761,10 +805,7 @@ exports.verifyResetOTP = async (req, res) => {
       });
     }
 
-    await pool
-      .request()
-      .input("otpId", sql.Int, resetRecord.id)
-      .query(`
+    await pool.request().input("otpId", sql.Int, resetRecord.id).query(`
         UPDATE password_reset_otps
         SET verified_at = SYSDATETIME()
         WHERE id = @otpId
@@ -774,7 +815,6 @@ exports.verifyResetOTP = async (req, res) => {
       success: true,
       message: "OTP verified successfully.",
     });
-
   } catch (error) {
     console.error("OTP verification error:", error.message);
 
@@ -824,9 +864,11 @@ exports.resetPassword = async (req, res) => {
     transaction = new sql.Transaction(pool);
     await transaction.begin();
 
-    const result = await new sql.Request(transaction)
-      .input("email", sql.NVarChar(190), normalizedEmail)
-      .query(`
+    const result = await new sql.Request(transaction).input(
+      "email",
+      sql.NVarChar(190),
+      normalizedEmail,
+    ).query(`
         SELECT TOP (1)
           id,
           user_id,
@@ -862,8 +904,7 @@ exports.resetPassword = async (req, res) => {
     }
 
     if (new Date(resetRecord.expires_at) <= new Date()) {
-      await new sql.Request(transaction)
-        .input("otpId", sql.Int, resetRecord.id)
+      await new sql.Request(transaction).input("otpId", sql.Int, resetRecord.id)
         .query(`
           DELETE FROM password_reset_otps
           WHERE id = @otpId
@@ -904,8 +945,7 @@ exports.resetPassword = async (req, res) => {
 
     const updateResult = await new sql.Request(transaction)
       .input("passwordHash", sql.NVarChar(255), passwordHash)
-      .input("userId", sql.BigInt, resetRecord.user_id)
-      .query(`
+      .input("userId", sql.BigInt, resetRecord.user_id).query(`
         UPDATE users
         SET
           password_hash = @passwordHash,
@@ -924,8 +964,7 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
-    await new sql.Request(transaction)
-      .input("otpId", sql.Int, resetRecord.id)
+    await new sql.Request(transaction).input("otpId", sql.Int, resetRecord.id)
       .query(`
         DELETE FROM password_reset_otps
         WHERE id = @otpId
@@ -938,7 +977,6 @@ exports.resetPassword = async (req, res) => {
       success: true,
       message: "Password reset successfully. You can now log in.",
     });
-
   } catch (error) {
     await rollbackSafely(transaction);
 
