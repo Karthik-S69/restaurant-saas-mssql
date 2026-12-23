@@ -1,4 +1,3 @@
-
 const { sql, getPool } = require("../config/sqlServer");
 const { getRequirements, roundQuantity } = require("../utils/recipeStock");
 const { createJournalEntry } = require("../services/accountingService");
@@ -11,10 +10,10 @@ async function getMembership(userId, membershipId) {
 
   const pool = await getPool();
 
-  const result = await pool.request()
+  const result = await pool
+    .request()
     .input("userId", sql.BigInt, userId)
-    .input("membershipId", sql.BigInt, membershipId)
-    .query(`
+    .input("membershipId", sql.BigInt, membershipId).query(`
       SELECT TOP (1)
         id AS membership_id,
         restaurant_id,
@@ -35,7 +34,7 @@ const allowedRoles = [
   "manager",
   "cashier",
   "captain",
-  "kitchen"
+  "kitchen",
 ];
 
 const validStatuses = [
@@ -43,8 +42,9 @@ const validStatuses = [
   "PLACED",
   "PREPARING",
   "READY",
+  "SERVED",
   "COMPLETED",
-  "CANCELLED"
+  "CANCELLED",
 ];
 
 function validDate(value) {
@@ -55,8 +55,7 @@ function validDate(value) {
   const date = new Date(`${value}T00:00:00.000Z`);
 
   return (
-    !Number.isNaN(date.getTime()) &&
-    date.toISOString().slice(0, 10) === value
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
   );
 }
 
@@ -69,13 +68,13 @@ exports.getOrders = async (req, res) => {
   try {
     const membership = await getMembership(
       req.user.userId,
-      req.user.membershipId
+      req.user.membershipId,
     );
 
     if (!membership) {
       return res.status(403).json({
         success: false,
-        message: "Active restaurant membership not found."
+        message: "Active restaurant membership not found.",
       });
     }
 
@@ -84,55 +83,37 @@ exports.getOrders = async (req, res) => {
     if (!allowedRoles.includes(role)) {
       return res.status(403).json({
         success: false,
-        message: "You do not have permission to view orders."
+        message: "You do not have permission to view orders.",
       });
     }
 
-    const {
-      branchId,
-      status,
-      search,
-      from,
-      to
-    } = req.query;
+    const { branchId, status, search, from, to } = req.query;
 
     const conditions = ["o.restaurant_id = @restaurantId"];
 
     const pool = await getPool();
     const request = pool.request();
 
-    request.input(
-      "restaurantId",
-      sql.BigInt,
-      membership.restaurant_id
-    );
+    request.input("restaurantId", sql.BigInt, membership.restaurant_id);
 
     // Branch access restriction.
     if (membership.branch_id !== null) {
       conditions.push("o.branch_id = @branchId");
 
-      request.input(
-        "branchId",
-        sql.BigInt,
-        membership.branch_id
-      );
+      request.input("branchId", sql.BigInt, membership.branch_id);
     } else if (branchId) {
       const selectedBranch = Number(branchId);
 
       if (!Number.isSafeInteger(selectedBranch) || selectedBranch <= 0) {
         return res.status(400).json({
           success: false,
-          message: "Invalid branch."
+          message: "Invalid branch.",
         });
       }
 
       conditions.push("o.branch_id = @branchId");
 
-      request.input(
-        "branchId",
-        sql.BigInt,
-        selectedBranch
-      );
+      request.input("branchId", sql.BigInt, selectedBranch);
     }
 
     // Status filter.
@@ -140,17 +121,13 @@ exports.getOrders = async (req, res) => {
       if (!validStatuses.includes(status)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid order status."
+          message: "Invalid order status.",
         });
       }
 
       conditions.push("o.order_status = @status");
 
-      request.input(
-        "status",
-        sql.NVarChar(30),
-        status
-      );
+      request.input("status", sql.NVarChar(30), status);
     }
 
     // Search by order number, customer name or phone.
@@ -165,11 +142,7 @@ exports.getOrders = async (req, res) => {
         )
       `);
 
-      request.input(
-        "search",
-        sql.NVarChar(300),
-        searchValue
-      );
+      request.input("search", sql.NVarChar(300), searchValue);
     }
 
     // Start date filter.
@@ -177,17 +150,13 @@ exports.getOrders = async (req, res) => {
       if (!validDate(from)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid start date. Use YYYY-MM-DD."
+          message: "Invalid start date. Use YYYY-MM-DD.",
         });
       }
 
       conditions.push("o.created_at >= @fromDate");
 
-      request.input(
-        "fromDate",
-        sql.Date,
-        from
-      );
+      request.input("fromDate", sql.Date, from);
     }
 
     // End date filter.
@@ -195,23 +164,19 @@ exports.getOrders = async (req, res) => {
       if (!validDate(to)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid end date. Use YYYY-MM-DD."
+          message: "Invalid end date. Use YYYY-MM-DD.",
         });
       }
 
       conditions.push("o.created_at < DATEADD(DAY, 1, @toDate)");
 
-      request.input(
-        "toDate",
-        sql.Date,
-        to
-      );
+      request.input("toDate", sql.Date, to);
     }
 
     if (from && to && from > to) {
       return res.status(400).json({
         success: false,
-        message: "Start date cannot be after end date."
+        message: "Start date cannot be after end date.",
       });
     }
 
@@ -255,15 +220,14 @@ exports.getOrders = async (req, res) => {
     return res.json({
       success: true,
       count: result.recordset.length,
-      orders: result.recordset
+      orders: result.recordset,
     });
-
   } catch (error) {
     console.error("Get orders error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Unable to load orders."
+      message: "Unable to load orders.",
     });
   }
 };
@@ -280,19 +244,19 @@ exports.getOrderDetails = async (req, res) => {
     if (!Number.isSafeInteger(orderId) || orderId <= 0) {
       return res.status(400).json({
         success: false,
-        message: "Invalid order ID."
+        message: "Invalid order ID.",
       });
     }
 
     const membership = await getMembership(
       req.user.userId,
-      req.user.membershipId
+      req.user.membershipId,
     );
 
     if (!membership) {
       return res.status(403).json({
         success: false,
-        message: "Active restaurant membership not found."
+        message: "Active restaurant membership not found.",
       });
     }
 
@@ -301,35 +265,24 @@ exports.getOrderDetails = async (req, res) => {
     if (!allowedRoles.includes(role)) {
       return res.status(403).json({
         success: false,
-        message: "You do not have permission to view order details."
+        message: "You do not have permission to view order details.",
       });
     }
 
     const pool = await getPool();
 
-    const conditions = [
-      "o.id = @orderId",
-      "o.restaurant_id = @restaurantId"
-    ];
+    const conditions = ["o.id = @orderId", "o.restaurant_id = @restaurantId"];
 
     const request = pool.request();
 
     request.input("orderId", sql.BigInt, orderId);
 
-    request.input(
-      "restaurantId",
-      sql.BigInt,
-      membership.restaurant_id
-    );
+    request.input("restaurantId", sql.BigInt, membership.restaurant_id);
 
     if (membership.branch_id !== null) {
       conditions.push("o.branch_id = @branchId");
 
-      request.input(
-        "branchId",
-        sql.BigInt,
-        membership.branch_id
-      );
+      request.input("branchId", sql.BigInt, membership.branch_id);
     }
 
     const orderResult = await request.query(`
@@ -347,21 +300,17 @@ exports.getOrderDetails = async (req, res) => {
     if (orderResult.recordset.length === 0) {
       return res.status(404).json({
         success: false,
-        message: "Order not found."
+        message: "Order not found.",
       });
     }
 
     const order = orderResult.recordset[0];
 
-    const itemsResult = await pool.request()
+    const itemsResult = await pool
+      .request()
       .input("orderId", sql.BigInt, orderId)
-      .input(
-        "restaurantId",
-        sql.BigInt,
-        membership.restaurant_id
-      )
-      .input("branchId", sql.BigInt, order.branch_id)
-      .query(`
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("branchId", sql.BigInt, order.branch_id).query(`
         SELECT
           id,
           menu_item_id,
@@ -382,15 +331,11 @@ exports.getOrderDetails = async (req, res) => {
         ORDER BY id ASC
       `);
 
-    const paymentsResult = await pool.request()
+    const paymentsResult = await pool
+      .request()
       .input("orderId", sql.BigInt, orderId)
-      .input(
-        "restaurantId",
-        sql.BigInt,
-        membership.restaurant_id
-      )
-      .input("branchId", sql.BigInt, order.branch_id)
-      .query(`
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("branchId", sql.BigInt, order.branch_id).query(`
         SELECT
           id,
           payment_method,
@@ -413,16 +358,15 @@ exports.getOrderDetails = async (req, res) => {
       order: {
         ...order,
         items: itemsResult.recordset,
-        payments: paymentsResult.recordset
-      }
+        payments: paymentsResult.recordset,
+      },
     });
-
   } catch (error) {
     console.error("Get order details error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Unable to load order details."
+      message: "Unable to load order details.",
     });
   }
 };
@@ -443,26 +387,26 @@ exports.updateOrderStatus = async (req, res) => {
     if (!Number.isSafeInteger(orderId) || orderId <= 0) {
       return res.status(400).json({
         success: false,
-        message: "Invalid order ID."
+        message: "Invalid order ID.",
       });
     }
 
     if (!validStatuses.includes(order_status)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid order status."
+        message: "Invalid order status.",
       });
     }
 
     const membership = await getMembership(
       req.user.userId,
-      req.user.membershipId
+      req.user.membershipId,
     );
 
     if (!membership) {
       return res.status(403).json({
         success: false,
-        message: "Active restaurant membership not found."
+        message: "Active restaurant membership not found.",
       });
     }
 
@@ -471,7 +415,7 @@ exports.updateOrderStatus = async (req, res) => {
     if (!allowedRoles.includes(role)) {
       return res.status(403).json({
         success: false,
-        message: "You do not have permission to update orders."
+        message: "You do not have permission to update orders.",
       });
     }
 
@@ -483,29 +427,18 @@ exports.updateOrderStatus = async (req, res) => {
     transactionStarted = true;
 
     // Build the order lookup conditions.
-    const conditions = [
-      "id = @orderId",
-      "restaurant_id = @restaurantId"
-    ];
+    const conditions = ["id = @orderId", "restaurant_id = @restaurantId"];
 
     const orderRequest = new sql.Request(transaction);
 
     orderRequest.input("orderId", sql.BigInt, orderId);
 
-    orderRequest.input(
-      "restaurantId",
-      sql.BigInt,
-      membership.restaurant_id
-    );
+    orderRequest.input("restaurantId", sql.BigInt, membership.restaurant_id);
 
     if (membership.branch_id !== null) {
       conditions.push("branch_id = @branchId");
 
-      orderRequest.input(
-        "branchId",
-        sql.BigInt,
-        membership.branch_id
-      );
+      orderRequest.input("branchId", sql.BigInt, membership.branch_id);
     }
 
     // Lock this order while checking and updating its status.
@@ -526,7 +459,7 @@ exports.updateOrderStatus = async (req, res) => {
 
       return res.status(404).json({
         success: false,
-        message: "Order not found."
+        message: "Order not found.",
       });
     }
 
@@ -538,9 +471,10 @@ exports.updateOrderStatus = async (req, res) => {
       DRAFT: ["PLACED", "CANCELLED"],
       PLACED: ["PREPARING", "CANCELLED"],
       PREPARING: ["READY", "CANCELLED"],
-      READY: ["COMPLETED", "CANCELLED"],
+      READY: ["SERVED", "COMPLETED", "CANCELLED"],
+      SERVED: ["COMPLETED", "CANCELLED"],
       COMPLETED: [],
-      CANCELLED: []
+      CANCELLED: [],
     };
 
     // Role-specific status transitions.
@@ -553,18 +487,20 @@ exports.updateOrderStatus = async (req, res) => {
         DRAFT: ["PLACED", "CANCELLED"],
         PLACED: ["CANCELLED"],
         PREPARING: [],
-        READY: ["COMPLETED"],
+        READY: ["SERVED", "COMPLETED"],
+        SERVED: ["COMPLETED"],
         COMPLETED: [],
-        CANCELLED: []
+        CANCELLED: [],
       },
 
       captain: {
-        DRAFT: ["PLACED", "CANCELLED"],
+        DRAFT: [],
         PLACED: [],
         PREPARING: [],
-        READY: [],
+        READY: ["SERVED"],
+        SERVED: [],
         COMPLETED: [],
-        CANCELLED: []
+        CANCELLED: [],
       },
 
       kitchen: {
@@ -572,14 +508,14 @@ exports.updateOrderStatus = async (req, res) => {
         PLACED: ["PREPARING"],
         PREPARING: ["READY"],
         READY: [],
+        SERVED: [],
         COMPLETED: [],
-        CANCELLED: []
-      }
+        CANCELLED: [],
+      },
     };
 
     const roleAllowedTransitions = roleTransitions[role] || {};
-    const permittedNextStatuses =
-      roleAllowedTransitions[currentStatus] || [];
+    const permittedNextStatuses = roleAllowedTransitions[currentStatus] || [];
 
     if (!permittedNextStatuses.includes(order_status)) {
       await transaction.rollback();
@@ -587,7 +523,7 @@ exports.updateOrderStatus = async (req, res) => {
 
       return res.status(403).json({
         success: false,
-        message: `Your role (${role}) cannot change order status from ${currentStatus} to ${order_status}.`
+        message: `Your role (${role}) cannot change order status from ${currentStatus} to ${order_status}.`,
       });
     }
 
@@ -599,12 +535,14 @@ exports.updateOrderStatus = async (req, res) => {
     };
 
     // Deduct recipe ingredients exactly once, only on READY -> COMPLETED.
-    if (currentStatus === "READY" && order_status === "COMPLETED") {
+    if (
+      ["READY", "SERVED"].includes(currentStatus) &&
+      order_status === "COMPLETED"
+    ) {
       const orderItemsResult = await new sql.Request(transaction)
         .input("orderId", sql.BigInt, orderId)
         .input("restaurantId", sql.BigInt, membership.restaurant_id)
-        .input("branchId", sql.BigInt, currentOrder.branch_id)
-        .query(`
+        .input("branchId", sql.BigInt, currentOrder.branch_id).query(`
           SELECT
             menu_item_id,
             item_name,
@@ -620,12 +558,11 @@ exports.updateOrderStatus = async (req, res) => {
         transaction,
         membership.restaurant_id,
         currentOrder.branch_id,
-        orderItemsResult.recordset
+        orderItemsResult.recordset,
       );
 
       const requirements = recipeResult.requirements;
-      inventoryConsumption.missingRecipeItems =
-        recipeResult.missingRecipeItems;
+      inventoryConsumption.missingRecipeItems = recipeResult.missingRecipeItems;
 
       // Lock and validate every ingredient before changing any stock.
       const lockedStocks = [];
@@ -635,8 +572,7 @@ exports.updateOrderStatus = async (req, res) => {
         const stockResult = await new sql.Request(transaction)
           .input("restaurantId", sql.BigInt, membership.restaurant_id)
           .input("branchId", sql.BigInt, currentOrder.branch_id)
-          .input("itemId", sql.BigInt, requirement.inventory_item_id)
-          .query(`
+          .input("itemId", sql.BigInt, requirement.inventory_item_id).query(`
             SELECT TOP (1)
               id,
               current_quantity,
@@ -673,7 +609,9 @@ exports.updateOrderStatus = async (req, res) => {
       }
 
       if (insufficient.length) {
-        const error = new Error("Insufficient ingredient stock. Order was not completed.");
+        const error = new Error(
+          "Insufficient ingredient stock. Order was not completed.",
+        );
         error.statusCode = 409;
         error.stockShortages = insufficient;
         throw error;
@@ -683,7 +621,7 @@ exports.updateOrderStatus = async (req, res) => {
 
       for (const item of lockedStocks) {
         const lineCost = Number(
-          (item.required_quantity * item.average_cost).toFixed(2)
+          (item.required_quantity * item.average_cost).toFixed(2),
         );
         totalCost += lineCost;
 
@@ -713,9 +651,8 @@ exports.updateOrderStatus = async (req, res) => {
           .input(
             "notes",
             sql.NVarChar(500),
-            `Recipe consumption for order ${orderId}`
-          )
-          .query(`
+            `Recipe consumption for order ${orderId}`,
+          ).query(`
             INSERT INTO stock_transactions (
               restaurant_id,
               branch_id,
@@ -734,7 +671,7 @@ exports.updateOrderStatus = async (req, res) => {
               @restaurantId,
               @branchId,
               @itemId,
-              'CONSUMPTION',
+              'USAGE',
               @quantity,
               @before,
               @after,
@@ -785,7 +722,7 @@ exports.updateOrderStatus = async (req, res) => {
                 description: `Inventory consumed for order ${orderId}`,
               },
             ],
-          }
+          },
         );
       }
     }
@@ -793,56 +730,47 @@ exports.updateOrderStatus = async (req, res) => {
     // Update the order status.
     const updateRequest = new sql.Request(transaction);
 
-    updateRequest.input(
-      "newStatus",
-      sql.NVarChar(30),
-      order_status
-    );
+    updateRequest.input("newStatus", sql.NVarChar(30), order_status);
 
     updateRequest.input("orderId", sql.BigInt, orderId);
 
-    updateRequest.input(
-      "restaurantId",
-      sql.BigInt,
-      membership.restaurant_id
-    );
+    updateRequest.input("restaurantId", sql.BigInt, membership.restaurant_id);
 
     if (membership.branch_id !== null) {
-      updateRequest.input(
-        "branchId",
-        sql.BigInt,
-        membership.branch_id
-      );
+      updateRequest.input("branchId", sql.BigInt, membership.branch_id);
     }
 
     await updateRequest.query(`
-      UPDATE orders
-      SET
+    UPDATE orders
+    SET
         order_status = @newStatus,
-        completed_at = CASE
-          WHEN @newStatus = 'COMPLETED' THEN GETDATE()
-          ELSE completed_at
+
+        served_at = CASE
+            WHEN @newStatus = 'SERVED' THEN GETDATE()
+            ELSE served_at
         END,
+
+        completed_at = CASE
+            WHEN @newStatus = 'COMPLETED' THEN GETDATE()
+            ELSE completed_at
+        END,
+
         cancelled_at = CASE
-          WHEN @newStatus = 'CANCELLED' THEN GETDATE()
-          ELSE cancelled_at
+            WHEN @newStatus = 'CANCELLED' THEN GETDATE()
+            ELSE cancelled_at
         END
-      WHERE id = @orderId
+
+    WHERE id = @orderId
         AND restaurant_id = @restaurantId
-        ${
-          membership.branch_id !== null
-            ? "AND branch_id = @branchId"
-            : ""
-        }
-    `);
+        ${membership.branch_id !== null ? "AND branch_id = @branchId" : ""}
+`);
 
     let tableReleased = false;
 
     // Release a dine-in table only when the order is completed/cancelled
     // and no other active order is still using that table.
     const isTerminalStatus =
-      order_status === "COMPLETED" ||
-      order_status === "CANCELLED";
+      order_status === "COMPLETED" || order_status === "CANCELLED";
 
     if (
       isTerminalStatus &&
@@ -852,13 +780,8 @@ exports.updateOrderStatus = async (req, res) => {
       // Lock the table row before checking for other active orders.
       const tableResult = await new sql.Request(transaction)
         .input("tableId", sql.BigInt, currentOrder.table_id)
-        .input(
-          "restaurantId",
-          sql.BigInt,
-          membership.restaurant_id
-        )
-        .input("branchId", sql.BigInt, currentOrder.branch_id)
-        .query(`
+        .input("restaurantId", sql.BigInt, membership.restaurant_id)
+        .input("branchId", sql.BigInt, currentOrder.branch_id).query(`
           SELECT
             id,
             status
@@ -873,15 +796,10 @@ exports.updateOrderStatus = async (req, res) => {
         tableResult.recordset[0].status === "OCCUPIED"
       ) {
         const activeOrdersResult = await new sql.Request(transaction)
-          .input(
-            "restaurantId",
-            sql.BigInt,
-            membership.restaurant_id
-          )
+          .input("restaurantId", sql.BigInt, membership.restaurant_id)
           .input("branchId", sql.BigInt, currentOrder.branch_id)
           .input("tableId", sql.BigInt, currentOrder.table_id)
-          .input("orderId", sql.BigInt, orderId)
-          .query(`
+          .input("orderId", sql.BigInt, orderId).query(`
             SELECT TOP (1)
               id
             FROM orders
@@ -893,28 +811,16 @@ exports.updateOrderStatus = async (req, res) => {
                 'DRAFT',
                 'PLACED',
                 'PREPARING',
-                'READY'
+                'READY',
+                'SERVED'
               )
           `);
 
         if (activeOrdersResult.recordset.length === 0) {
           const releaseResult = await new sql.Request(transaction)
-            .input(
-              "tableId",
-              sql.BigInt,
-              currentOrder.table_id
-            )
-            .input(
-              "restaurantId",
-              sql.BigInt,
-              membership.restaurant_id
-            )
-            .input(
-              "branchId",
-              sql.BigInt,
-              currentOrder.branch_id
-            )
-            .query(`
+            .input("tableId", sql.BigInt, currentOrder.table_id)
+            .input("restaurantId", sql.BigInt, membership.restaurant_id)
+            .input("branchId", sql.BigInt, currentOrder.branch_id).query(`
               UPDATE dining_tables
               SET status = 'AVAILABLE'
               WHERE id = @tableId
@@ -937,18 +843,17 @@ exports.updateOrderStatus = async (req, res) => {
       order: {
         id: orderId,
         previous_status: currentStatus,
-        order_status
+        order_status,
       },
       inventory: inventoryConsumption,
       table: currentOrder.table_id
         ? {
             id: currentOrder.table_id,
             released: tableReleased,
-            status: tableReleased ? "AVAILABLE" : undefined
+            status: tableReleased ? "AVAILABLE" : undefined,
           }
-        : null
+        : null,
     });
-
   } catch (error) {
     if (transaction && transactionStarted) {
       try {
@@ -970,7 +875,540 @@ exports.updateOrderStatus = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: error.message || "Unable to update order status."
+      message: error.message || "Unable to update order status.",
+    });
+  }
+};
+
+
+// ==========================================
+// CREATE PARCEL REQUEST
+// POST /api/orders/:id/parcel
+// ==========================================
+
+exports.createParcelConversion = async (req, res) => {
+  let transaction;
+  let transactionStarted = false;
+
+  try {
+    const orderId = Number(req.params.id);
+    const { items, notes } = req.body;
+
+    if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID.",
+      });
+    }
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Select at least one item for the parcel.",
+      });
+    }
+
+    const seenItemIds = new Set();
+
+    for (const item of items) {
+      const itemId = Number(item.order_item_id);
+      const quantity = Number(item.packed_quantity);
+
+      if (
+        !Number.isSafeInteger(itemId) ||
+        itemId <= 0 ||
+        !Number.isFinite(quantity) ||
+        quantity <= 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid parcel item or quantity.",
+        });
+      }
+
+      if (seenItemIds.has(itemId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Duplicate order item selected.",
+        });
+      }
+
+      seenItemIds.add(itemId);
+    }
+
+    const membership = await getMembership(
+      req.user.userId,
+      req.user.membershipId
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "Active restaurant membership not found.",
+      });
+    }
+
+    const role = String(membership.role || "").toLowerCase();
+
+    if (!allowedRoles.includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have permission to create parcel requests.",
+      });
+    }
+
+    const pool = await getPool();
+    transaction = new sql.Transaction(pool);
+
+    await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+    transactionStarted = true;
+
+    const orderRequest = new sql.Request(transaction);
+
+    orderRequest
+      .input("orderId", sql.BigInt, orderId)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id);
+
+    const branchCondition =
+      membership.branch_id !== null
+        ? "AND branch_id = @branchId"
+        : "";
+
+    if (membership.branch_id !== null) {
+      orderRequest.input("branchId", sql.BigInt, membership.branch_id);
+    }
+
+    const orderResult = await orderRequest.query(`
+      SELECT TOP (1)
+        id,
+        restaurant_id,
+        branch_id,
+        order_type,
+        order_status
+      FROM orders WITH (UPDLOCK, HOLDLOCK)
+      WHERE id = @orderId
+        AND restaurant_id = @restaurantId
+        ${branchCondition}
+    `);
+
+    if (orderResult.recordset.length === 0) {
+      await transaction.rollback();
+      transactionStarted = false;
+
+      return res.status(404).json({
+        success: false,
+        message: "Order not found.",
+      });
+    }
+
+    const order = orderResult.recordset[0];
+
+    if (order.order_type !== "DINE_IN") {
+      await transaction.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "Parcel conversion is available only for dine-in orders.",
+      });
+    }
+
+    if (order.order_status !== "SERVED") {
+      await transaction.rollback();
+      transactionStarted = false;
+
+      return res.status(400).json({
+        success: false,
+        message: "The order must be served before requesting a parcel.",
+      });
+    }
+
+    const existingParcel = await new sql.Request(transaction)
+      .input("orderId", sql.BigInt, orderId)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("branchId", sql.BigInt, order.branch_id)
+      .query(`
+        SELECT TOP (1) id
+        FROM order_parcel_conversions WITH (UPDLOCK, HOLDLOCK)
+        WHERE order_id = @orderId
+          AND restaurant_id = @restaurantId
+          AND branch_id = @branchId
+          AND parcel_status <> 'CANCELLED'
+      `);
+
+    if (existingParcel.recordset.length > 0) {
+      await transaction.rollback();
+      transactionStarted = false;
+
+      return res.status(409).json({
+        success: false,
+        message: "A parcel request already exists for this order.",
+      });
+    }
+
+    // Load original order item quantities.
+    const orderItemsResult = await new sql.Request(transaction)
+      .input("orderId", sql.BigInt, orderId)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("branchId", sql.BigInt, order.branch_id)
+      .query(`
+        SELECT id, quantity, item_name
+        FROM order_items
+        WHERE order_id = @orderId
+          AND restaurant_id = @restaurantId
+          AND branch_id = @branchId
+      `);
+
+    const orderItemsMap = new Map(
+      orderItemsResult.recordset.map((item) => [
+        Number(item.id),
+        item,
+      ])
+    );
+
+    let totalPackedQuantity = 0;
+
+    for (const item of items) {
+      const originalItem = orderItemsMap.get(
+        Number(item.order_item_id)
+      );
+
+      if (!originalItem) {
+        throw new Error(
+          `Order item ${item.order_item_id} does not belong to this order.`
+        );
+      }
+
+      if (Number(item.packed_quantity) > Number(originalItem.quantity)) {
+        throw new Error(
+          `Packed quantity exceeds the ordered quantity for ${originalItem.item_name}.`
+        );
+      }
+
+      totalPackedQuantity += Number(item.packed_quantity);
+    }
+
+    // Read packaging settings for this branch.
+    const settingsResult = await new sql.Request(transaction)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("branchId", sql.BigInt, order.branch_id)
+      .query(`
+        SELECT TOP (1)
+          packaging_charge_enabled,
+          packaging_charge_type,
+          packaging_charge_amount
+        FROM branch_settings
+        WHERE restaurant_id = @restaurantId
+          AND branch_id = @branchId
+      `);
+
+    const settings = settingsResult.recordset[0];
+
+    if (!settings) {
+      throw new Error("Branch packaging settings were not found.");
+    }
+
+    const chargeEnabled = Boolean(settings.packaging_charge_enabled);
+    const chargeType = settings.packaging_charge_type;
+    const chargeRate = Number(settings.packaging_charge_amount);
+
+    if (!["PER_PARCEL", "PER_ITEM"].includes(chargeType)) {
+      throw new Error("Invalid packaging charge type in branch settings.");
+    }
+
+    if (!Number.isFinite(chargeRate) || chargeRate < 0) {
+      throw new Error("Invalid packaging charge amount in branch settings.");
+    }
+
+    const packagingChargeTotal = chargeEnabled
+      ? Number(
+          (
+            chargeType === "PER_PARCEL"
+              ? chargeRate
+              : chargeRate * totalPackedQuantity
+          ).toFixed(2)
+        )
+      : 0;
+
+    // Create parcel conversion.
+    const parcelResult = await new sql.Request(transaction)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("branchId", sql.BigInt, order.branch_id)
+      .input("orderId", sql.BigInt, orderId)
+      .input("chargeType", sql.NVarChar(20), chargeType)
+      .input("chargeAmount", sql.Decimal(12, 2), chargeEnabled ? chargeRate : 0)
+      .input("chargeTotal", sql.Decimal(12, 2), packagingChargeTotal)
+      .input("userId", sql.BigInt, req.user.userId)
+      .input("notes", sql.NVarChar(500), notes || null)
+      .query(`
+        INSERT INTO order_parcel_conversions (
+          restaurant_id,
+          branch_id,
+          order_id,
+          parcel_status,
+          packaging_charge_type,
+          packaging_charge_amount,
+          packaging_charge_total,
+          requested_at,
+          requested_by_user_id,
+          notes,
+          created_at,
+          updated_at
+        )
+        OUTPUT INSERTED.id
+        VALUES (
+          @restaurantId,
+          @branchId,
+          @orderId,
+          'REQUESTED',
+          @chargeType,
+          @chargeAmount,
+          @chargeTotal,
+          GETDATE(),
+          @userId,
+          @notes,
+          GETDATE(),
+          GETDATE()
+        )
+      `);
+
+    const parcelConversionId = parcelResult.recordset[0].id;
+
+    // Save selected quantities separately.
+    for (const item of items) {
+      await new sql.Request(transaction)
+        .input("conversionId", sql.BigInt, parcelConversionId)
+        .input("orderItemId", sql.BigInt, item.order_item_id)
+        .input(
+          "packedQuantity",
+          sql.Decimal(10, 3),
+          item.packed_quantity
+        )
+        .query(`
+          INSERT INTO order_parcel_items (
+            parcel_conversion_id,
+            order_item_id,
+            packed_quantity,
+            created_at
+          )
+          VALUES (
+            @conversionId,
+            @orderItemId,
+            @packedQuantity,
+            GETDATE()
+          )
+        `);
+    }
+
+    await transaction.commit();
+    transactionStarted = false;
+
+    return res.status(201).json({
+      success: true,
+      message: "Parcel request created successfully.",
+      parcel: {
+        id: parcelConversionId,
+        order_id: orderId,
+        parcel_status: "REQUESTED",
+        items,
+        packaging_charge_enabled: chargeEnabled,
+        packaging_charge_type: chargeType,
+        packaging_charge_amount: chargeEnabled ? chargeRate : 0,
+        packaging_charge_total: packagingChargeTotal,
+      },
+    });
+  } catch (error) {
+    if (transaction && transactionStarted) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Parcel request rollback error:", rollbackError);
+      }
+    }
+
+    console.error("Create parcel request error:", error);
+
+    return res.status(error.message?.startsWith("Order item") ? 400 : 500).json({
+      success: false,
+      message: error.message || "Unable to create parcel request.",
+    });
+  }
+};
+
+
+// ==========================================
+// MARK PARCEL AS PACKED
+// PATCH /api/orders/:id/parcel/packed
+// ==========================================
+
+exports.markParcelPacked = async (req, res) => {
+  try {
+    const orderId = Number(req.params.id);
+
+    if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID.",
+      });
+    }
+
+    const membership = await getMembership(
+      req.user.userId,
+      req.user.membershipId
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "Active restaurant membership not found.",
+      });
+    }
+
+    const role = String(membership.role || "").toLowerCase();
+
+    if (!allowedRoles.includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have permission to pack parcels.",
+      });
+    }
+
+    const pool = await getPool();
+    const request = pool.request();
+
+    request
+      .input("orderId", sql.BigInt, orderId)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("userId", sql.BigInt, req.user.userId);
+
+    const branchCondition =
+      membership.branch_id !== null
+        ? "AND branch_id = @branchId"
+        : "";
+
+    if (membership.branch_id !== null) {
+      request.input("branchId", sql.BigInt, membership.branch_id);
+    }
+
+    const result = await request.query(`
+      UPDATE order_parcel_conversions
+      SET
+        parcel_status = 'PACKED',
+        packed_at = GETDATE(),
+        packed_by_user_id = @userId,
+        updated_at = GETDATE()
+      WHERE order_id = @orderId
+        AND restaurant_id = @restaurantId
+        ${branchCondition}
+        AND parcel_status = 'REQUESTED'
+    `);
+
+    if (result.rowsAffected[0] === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "Parcel request not found or already packed.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Parcel marked as packed successfully.",
+      parcel_status: "PACKED",
+    });
+  } catch (error) {
+    console.error("Mark parcel packed error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to mark parcel as packed.",
+    });
+  }
+};
+
+
+// ==========================================
+// HAND OVER PARCEL
+// PATCH /api/orders/:id/parcel/hand-over
+// ==========================================
+
+exports.handOverParcel = async (req, res) => {
+  try {
+    const orderId = Number(req.params.id);
+
+    if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID.",
+      });
+    }
+
+    const membership = await getMembership(
+      req.user.userId,
+      req.user.membershipId
+    );
+
+    if (!membership) {
+      return res.status(403).json({
+        success: false,
+        message: "Active restaurant membership not found.",
+      });
+    }
+
+    const role = String(membership.role || "").toLowerCase();
+
+    if (!allowedRoles.includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have permission to hand over parcels.",
+      });
+    }
+
+    const pool = await getPool();
+    const request = pool.request();
+
+    request
+      .input("orderId", sql.BigInt, orderId)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id);
+
+    const branchCondition =
+      membership.branch_id !== null
+        ? "AND branch_id = @branchId"
+        : "";
+
+    if (membership.branch_id !== null) {
+      request.input("branchId", sql.BigInt, membership.branch_id);
+    }
+
+    const result = await request.query(`
+      UPDATE order_parcel_conversions
+      SET
+        parcel_status = 'HANDED_OVER',
+        handed_over_at = GETDATE(),
+        updated_at = GETDATE()
+      WHERE order_id = @orderId
+        AND restaurant_id = @restaurantId
+        ${branchCondition}
+        AND parcel_status = 'PACKED'
+    `);
+
+    if (result.rowsAffected[0] === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "Parcel must be marked as packed before handover.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Parcel handed over successfully.",
+      parcel_status: "HANDED_OVER",
+    });
+  } catch (error) {
+    console.error("Hand over parcel error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to hand over parcel.",
     });
   }
 };

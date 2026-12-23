@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useState } from "react";
 import {
   Search,
@@ -25,6 +24,7 @@ const statuses = [
   "PLACED",
   "PREPARING",
   "READY",
+  "SERVED",
   "COMPLETED",
   "CANCELLED",
 ];
@@ -76,6 +76,9 @@ export default function Orders() {
   const [showInvoice, setShowInvoice] = useState(false);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [updatingId, setUpdatingId] = useState(null);
+  const [parcelQuantities, setParcelQuantities] = useState({});
+  const [parcelSubmitting, setParcelSubmitting] = useState(false);
+  const [parcelRequestCreated, setParcelRequestCreated] = useState(false);
 
   // LOAD ORDERS
   const loadOrders = useCallback(async () => {
@@ -97,7 +100,7 @@ export default function Orders() {
     } catch (err) {
       setError(
         err.response?.data?.message ||
-          "Unable to load orders. Please try again."
+          "Unable to load orders. Please try again.",
       );
     } finally {
       setLoading(false);
@@ -114,17 +117,26 @@ export default function Orders() {
     setDetailsLoading(true);
     setSelectedOrder(null);
     setError("");
+    setParcelQuantities({});
+    setParcelRequestCreated(false);
 
     try {
-      const response = await api.get(
-        `/pos/orders/${orderId}/invoice`
-      );
+      const response = await api.get(`/pos/orders/${orderId}/invoice`);
 
-      setSelectedOrder(response.data.invoice);
+      const invoice = response.data.invoice;
+
+      setSelectedOrder(invoice);
+
+      const initialQuantities = {};
+
+      (invoice.items || []).forEach((item) => {
+        initialQuantities[item.id] = 0;
+      });
+
+      setParcelQuantities(initialQuantities);
     } catch (err) {
       setError(
-        err.response?.data?.message ||
-          "Unable to load invoice details."
+        err.response?.data?.message || "Unable to load invoice details.",
       );
     } finally {
       setDetailsLoading(false);
@@ -136,8 +148,8 @@ export default function Orders() {
     const confirmed = window.confirm(
       `Change order ${order.order_number} to ${nextStatus.replaceAll(
         "_",
-        " "
-      )}?`
+        " ",
+      )}?`,
     );
 
     if (!confirmed) return;
@@ -151,9 +163,7 @@ export default function Orders() {
         order_status: nextStatus,
       });
 
-      setSuccess(
-        `Order ${order.order_number} updated successfully.`
-      );
+      setSuccess(`Order ${order.order_number} updated successfully.`);
 
       await loadOrders();
 
@@ -161,12 +171,56 @@ export default function Orders() {
         await loadOrderDetails(order.id);
       }
     } catch (err) {
-      setError(
-        err.response?.data?.message ||
-          "Unable to update order status."
-      );
+      setError(err.response?.data?.message || "Unable to update order status.");
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const createParcelRequest = async () => {
+    if (!selectedOrder) return;
+
+    const items = Object.entries(parcelQuantities)
+      .filter(([, quantity]) => Number(quantity) > 0)
+      .map(([orderItemId, quantity]) => ({
+        order_item_id: Number(orderItemId),
+        packed_quantity: Number(quantity),
+      }));
+
+    if (items.length === 0) {
+      setError("Please select at least one item for parcel.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      "Create a parcel request for the selected items?",
+    );
+
+    if (!confirmed) return;
+
+    setParcelSubmitting(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      await api.post(`/orders/${selectedOrder.id}/parcel`, {
+        items,
+        notes: "Customer requested remaining food to be packed.",
+      });
+
+      setParcelRequestCreated(true);
+
+      setSuccess(
+        `Parcel request created successfully for order ${selectedOrder.order_number}.`,
+      );
+
+      await loadOrders();
+    } catch (err) {
+      setError(
+        err.response?.data?.message || "Unable to create parcel request.",
+      );
+    } finally {
+      setParcelSubmitting(false);
     }
   };
 
@@ -190,42 +244,52 @@ export default function Orders() {
   const totalOrders = orders.length;
 
   const preparingOrders = orders.filter(
-    (order) => order.order_status === "PREPARING"
+    (order) => order.order_status === "PREPARING",
   ).length;
 
   const readyOrders = orders.filter(
-    (order) => order.order_status === "READY"
+    (order) => order.order_status === "READY",
   ).length;
 
   const completedOrders = orders.filter(
-    (order) => order.order_status === "COMPLETED"
+    (order) => order.order_status === "COMPLETED",
   ).length;
 
   // NEXT STATUS
-  const nextStatus = {
-    DRAFT: "PLACED",
-    PLACED: "PREPARING",
-    PREPARING: "READY",
-    READY: "COMPLETED",
+  // NEXT STATUS
+  const getNextStatus = (order) => {
+    const currentStatus = order.order_status;
+    const orderType = String(order.order_type || "").toUpperCase();
+
+    if (currentStatus === "READY" && orderType === "DINE_IN") {
+      return "SERVED";
+    }
+
+    if (currentStatus === "SERVED") {
+      return "COMPLETED";
+    }
+
+    const transitions = {
+      DRAFT: "PLACED",
+      PLACED: "PREPARING",
+      PREPARING: "READY",
+      READY: "COMPLETED",
+    };
+
+    return transitions[currentStatus] || null;
   };
 
   return (
     <div className="orders-page">
-
       {/* PAGE HEADER */}
       <div className="orders-heading">
         <div className="orders-heading-left">
           <div>
-            <span className="orders-eyebrow">
-              RESTAURANT MANAGEMENT
-            </span>
+            <span className="orders-eyebrow">RESTAURANT MANAGEMENT</span>
 
             <h1>Orders Management</h1>
 
-            <p>
-              Track orders, view billing details and manage
-              order progress.
-            </p>
+            <p>Track orders, view billing details and manage order progress.</p>
           </div>
         </div>
 
@@ -240,21 +304,14 @@ export default function Orders() {
       </div>
 
       {/* ALERTS */}
-      {error && (
-        <div className="orders-alert orders-alert-error">
-          {error}
-        </div>
-      )}
+      {error && <div className="orders-alert orders-alert-error">{error}</div>}
 
       {success && (
-        <div className="orders-alert orders-alert-success">
-          {success}
-        </div>
+        <div className="orders-alert orders-alert-success">{success}</div>
       )}
 
       {/* STATISTICS */}
       <div className="orders-stats">
-
         <div className="orders-stat-card">
           <div className="orders-stat-icon purple">
             <ShoppingBag size={21} />
@@ -298,49 +355,34 @@ export default function Orders() {
             <strong>{completedOrders}</strong>
           </div>
         </div>
-
       </div>
 
       {/* FILTER PANEL */}
       <div className="orders-filter-panel">
-
-        <form
-          className="orders-search"
-          onSubmit={handleSearch}
-        >
+        <form className="orders-search" onSubmit={handleSearch}>
           <Search size={18} />
 
           <input
             type="search"
             placeholder="Search order number, customer or phone..."
             value={searchInput}
-            onChange={(event) =>
-              setSearchInput(event.target.value)
-            }
+            onChange={(event) => setSearchInput(event.target.value)}
           />
 
-          <button type="submit">
-            Search
-          </button>
+          <button type="submit">Search</button>
         </form>
 
         <div className="orders-filter-row">
-
           {/* STATUS FILTER */}
           <label>
             Order Status
-
             <select
               value={status}
-              onChange={(event) =>
-                setStatus(event.target.value)
-              }
+              onChange={(event) => setStatus(event.target.value)}
             >
               {statuses.map((item) => (
                 <option key={item} value={item}>
-                  {item === "ALL"
-                    ? "All Statuses"
-                    : item.replaceAll("_", " ")}
+                  {item === "ALL" ? "All Statuses" : item.replaceAll("_", " ")}
                 </option>
               ))}
             </select>
@@ -349,15 +391,12 @@ export default function Orders() {
           {/* BRANCH FILTER */}
           <label>
             Branch ID
-
             <input
               type="number"
               min="1"
               placeholder="All branches"
               value={branchId}
-              onChange={(event) =>
-                setBranchId(event.target.value)
-              }
+              onChange={(event) => setBranchId(event.target.value)}
             />
           </label>
 
@@ -371,9 +410,7 @@ export default function Orders() {
             <input
               type="date"
               value={from}
-              onChange={(event) =>
-                setFrom(event.target.value)
-              }
+              onChange={(event) => setFrom(event.target.value)}
             />
           </label>
 
@@ -387,9 +424,7 @@ export default function Orders() {
             <input
               type="date"
               value={to}
-              onChange={(event) =>
-                setTo(event.target.value)
-              }
+              onChange={(event) => setTo(event.target.value)}
             />
           </label>
 
@@ -401,13 +436,11 @@ export default function Orders() {
           >
             Reset
           </button>
-
         </div>
       </div>
 
       {/* ORDERS TABLE */}
       <div className="orders-table-card">
-
         <div className="orders-table-heading">
           <div>
             <h2>All Orders</h2>
@@ -416,9 +449,7 @@ export default function Orders() {
         </div>
 
         {loading ? (
-          <div className="orders-loading">
-            Loading orders...
-          </div>
+          <div className="orders-loading">Loading orders...</div>
         ) : orders.length === 0 ? (
           <div className="orders-empty">
             <ShoppingBag size={38} />
@@ -426,15 +457,12 @@ export default function Orders() {
             <h3>No orders found</h3>
 
             <p>
-              Try changing your filters or create an order
-              from POS Billing.
+              Try changing your filters or create an order from POS Billing.
             </p>
           </div>
         ) : (
           <div className="orders-table-wrapper">
-
             <table className="orders-table">
-
               <thead>
                 <tr>
                   <th>Order Details</th>
@@ -452,38 +480,26 @@ export default function Orders() {
               <tbody>
                 {orders.map((order) => (
                   <tr key={order.id}>
-
                     <td>
                       <strong>{order.order_number}</strong>
-                      <small>
-                        {formatDate(order.created_at)}
-                      </small>
+                      <small>{formatDate(order.created_at)}</small>
                     </td>
 
                     <td>
                       <strong>
-                        {order.customer_name ||
-                          "Walk-in Customer"}
+                        {order.customer_name || "Walk-in Customer"}
                       </strong>
 
-                      <small>
-                        {order.customer_phone || "No phone"}
-                      </small>
+                      <small>{order.customer_phone || "No phone"}</small>
                     </td>
 
-                    <td>
-                      {order.branch_name ||
-                        `Branch ${order.branch_id}`}
-                    </td>
+                    <td>{order.branch_name || `Branch ${order.branch_id}`}</td>
 
                     <td>
-                      {String(order.order_type || "—")
-                        .replaceAll("_", " ")}
+                      {String(order.order_type || "—").replaceAll("_", " ")}
                     </td>
 
-                    <td>
-                      {order.item_count ?? "—"}
-                    </td>
+                    <td>{order.item_count ?? "—"}</td>
 
                     <td className="orders-amount">
                       {formatCurrency(order.grand_total)}
@@ -492,7 +508,7 @@ export default function Orders() {
                     <td>
                       <span
                         className={`orders-payment ${statusClass(
-                          order.payment_status
+                          order.payment_status,
                         )}`}
                       >
                         {order.payment_status || "—"}
@@ -502,35 +518,28 @@ export default function Orders() {
                     <td>
                       <span
                         className={`orders-status ${statusClass(
-                          order.order_status
+                          order.order_status,
                         )}`}
                       >
-                        {String(
-                          order.order_status || "—"
-                        ).replaceAll("_", " ")}
+                        {String(order.order_status || "—").replaceAll("_", " ")}
                       </span>
                     </td>
 
                     <td>
                       <button
                         className="orders-view-btn"
-                        onClick={() =>
-                          loadOrderDetails(order.id)
-                        }
+                        onClick={() => loadOrderDetails(order.id)}
                         title="View order"
                       >
                         <Eye size={17} />
                       </button>
                     </td>
-
                   </tr>
                 ))}
               </tbody>
-
             </table>
           </div>
         )}
-
       </div>
 
       {/* ORDER DETAILS MODAL */}
@@ -543,69 +552,51 @@ export default function Orders() {
             }
           }}
         >
-
           <div className="orders-modal">
-
             {/* MODAL HEADER */}
             <div className="orders-modal-header">
-
               <div>
                 <span>ORDER DETAILS</span>
 
-                <h2>
-                  {selectedOrder?.order_number ||
-                    "Loading..."}
-                </h2>
+                <h2>{selectedOrder?.order_number || "Loading..."}</h2>
               </div>
 
-              <button
-                onClick={() => setSelectedOrder(null)}
-                aria-label="Close"
-              >
+              <button onClick={() => setSelectedOrder(null)} aria-label="Close">
                 <X size={21} />
               </button>
-
             </div>
 
             {detailsLoading ? (
-              <div className="orders-loading">
-                Loading order details...
-              </div>
+              <div className="orders-loading">Loading order details...</div>
             ) : (
               selectedOrder && (
                 <div className="orders-modal-content">
-
                   {/* CUSTOMER AND ORDER INFORMATION */}
                   <div className="orders-detail-grid">
-
                     <div>
                       <span>Customer</span>
                       <strong>
-                        {selectedOrder.customer_name ||
-                          "Walk-in Customer"}
+                        {selectedOrder.customer_name || "Walk-in Customer"}
                       </strong>
                     </div>
 
                     <div>
                       <span>Phone</span>
-                      <strong>
-                        {selectedOrder.customer_phone || "—"}
-                      </strong>
+                      <strong>{selectedOrder.customer_phone || "—"}</strong>
                     </div>
 
                     <div>
                       <span>Branch</span>
-                      <strong>
-                        {selectedOrder.branch_name || "—"}
-                      </strong>
+                      <strong>{selectedOrder.branch_name || "—"}</strong>
                     </div>
 
                     <div>
                       <span>Order Type</span>
                       <strong>
-                        {String(
-                          selectedOrder.order_type || "—"
-                        ).replaceAll("_", " ")}
+                        {String(selectedOrder.order_type || "—").replaceAll(
+                          "_",
+                          " ",
+                        )}
                       </strong>
                     </div>
 
@@ -614,160 +605,198 @@ export default function Orders() {
 
                       <strong
                         className={`orders-status ${statusClass(
-                          selectedOrder.order_status
+                          selectedOrder.order_status,
                         )}`}
                       >
-                        {String(
-                          selectedOrder.order_status || "—"
-                        ).replaceAll("_", " ")}
+                        {String(selectedOrder.order_status || "—").replaceAll(
+                          "_",
+                          " ",
+                        )}
                       </strong>
                     </div>
 
                     <div>
                       <span>Payment Status</span>
-                      <strong>
-                        {selectedOrder.payment_status || "—"}
-                      </strong>
+                      <strong>{selectedOrder.payment_status || "—"}</strong>
                     </div>
 
                     <div>
                       <span>Created At</span>
-                      <strong>
-                        {formatDate(selectedOrder.created_at)}
-                      </strong>
+                      <strong>{formatDate(selectedOrder.created_at)}</strong>
                     </div>
 
                     <div>
                       <span>Delivery Address</span>
-                      <strong>
-                        {selectedOrder.delivery_address || "—"}
-                      </strong>
+                      <strong>{selectedOrder.delivery_address || "—"}</strong>
                     </div>
-
                   </div>
 
                   {/* ORDERED ITEMS */}
                   <div className="orders-detail-section">
-
                     <h3>
                       <Receipt size={17} />
                       Ordered Items
                     </h3>
 
                     <div className="orders-detail-table-wrapper">
-
                       <table className="orders-detail-table">
-
                         <thead>
                           <tr>
                             <th>Item</th>
-                            <th>Qty</th>
+                            <th>Ordered Qty</th>
                             <th>Price</th>
                             <th>GST</th>
                             <th>Total</th>
+
+                            {selectedOrder.order_type === "DINE_IN" &&
+                              selectedOrder.order_status === "SERVED" && (
+                                <th>Parcel Qty</th>
+                              )}
                           </tr>
                         </thead>
 
                         <tbody>
-                          {(selectedOrder.items || []).map(
-                            (item, index) => (
-                              <tr key={item.id || index}>
+                          {(selectedOrder.items || []).map((item, index) => (
+                            <tr key={item.id || index}>
+                              <td>
+                                <strong>{item.item_name}</strong>
 
-                                <td>
-                                  <strong>
-                                    {item.item_name}
-                                  </strong>
+                                {item.item_notes && (
+                                  <small>{item.item_notes}</small>
+                                )}
+                              </td>
 
-                                  {item.item_notes && (
-                                    <small>
-                                      {item.item_notes}
-                                    </small>
-                                  )}
-                                </td>
+                              <td>{item.quantity}</td>
 
-                                <td>{item.quantity}</td>
+                              <td>{formatCurrency(item.unit_price)}</td>
 
-                                <td>
-                                  {formatCurrency(item.unit_price)}
-                                </td>
+                              <td>{Number(item.gst_rate || 0)}%</td>
 
-                                <td>
-                                  {Number(item.gst_rate || 0)}%
-                                </td>
+                              <td>{formatCurrency(item.line_total)}</td>
 
-                                <td>
-                                  {formatCurrency(item.line_total)}
-                                </td>
+                              {selectedOrder.order_type === "DINE_IN" &&
+                                selectedOrder.order_status === "SERVED" && (
+                                  <td>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max={Number(item.quantity)}
+                                      step="1"
+                                      value={parcelQuantities[item.id] ?? 0}
+                                      disabled={parcelRequestCreated}
+                                      onChange={(event) => {
+                                        const value = Math.max(
+                                          0,
+                                          Math.min(
+                                            Number(item.quantity),
+                                            Number(event.target.value) || 0,
+                                          ),
+                                        );
 
-                              </tr>
-                            )
-                          )}
+                                        setParcelQuantities((previous) => ({
+                                          ...previous,
+                                          [item.id]: value,
+                                        }));
+                                      }}
+                                      style={{
+                                        width: "75px",
+                                        padding: "7px",
+                                        border: "1px solid #d1d5db",
+                                        borderRadius: "6px",
+                                      }}
+                                    />
+                                  </td>
+                                )}
+                            </tr>
+                          ))}
                         </tbody>
-
                       </table>
                     </div>
                   </div>
 
+                  {/* PARCEL CONVERSION */}
+                  {selectedOrder.order_type === "DINE_IN" &&
+                    selectedOrder.order_status === "SERVED" && (
+                      <div
+                        className="orders-detail-section"
+                        style={{
+                          marginTop: "20px",
+                          padding: "16px",
+                          border: "1px solid #e5e7eb",
+                          borderRadius: "10px",
+                        }}
+                      >
+                        <h3>
+                          <ShoppingBag size={17} />
+                          Convert Remaining Food to Parcel
+                        </h3>
+
+                        <p>
+                          Select the quantities the customer wants packed. The
+                          original order and payment records will remain
+                          unchanged.
+                        </p>
+
+                        <button
+                          type="button"
+                          className="orders-next-status-btn"
+                          disabled={parcelSubmitting || parcelRequestCreated}
+                          onClick={createParcelRequest}
+                        >
+                          {parcelSubmitting
+                            ? "Creating Parcel Request..."
+                            : parcelRequestCreated
+                              ? "Parcel Request Created"
+                              : "Create Parcel Request"}
+                        </button>
+                      </div>
+                    )}
+
                   {/* BILL SUMMARY */}
                   <div className="orders-bill-summary">
-
                     <div>
                       <span>Subtotal</span>
-                      <strong>
-                        {formatCurrency(selectedOrder.subtotal)}
-                      </strong>
+                      <strong>{formatCurrency(selectedOrder.subtotal)}</strong>
                     </div>
 
                     <div>
                       <span>Discount</span>
                       <strong>
-                        {formatCurrency(
-                          selectedOrder.discount_amount
-                        )}
+                        {formatCurrency(selectedOrder.discount_amount)}
                       </strong>
                     </div>
 
                     <div>
                       <span>Tax</span>
                       <strong>
-                        {formatCurrency(
-                          selectedOrder.tax_amount
-                        )}
+                        {formatCurrency(selectedOrder.tax_amount)}
                       </strong>
                     </div>
 
                     <div className="grand-total">
                       <span>Grand Total</span>
                       <strong>
-                        {formatCurrency(
-                          selectedOrder.grand_total
-                        )}
+                        {formatCurrency(selectedOrder.grand_total)}
                       </strong>
                     </div>
 
                     <div>
                       <span>Amount Paid</span>
                       <strong>
-                        {formatCurrency(
-                          selectedOrder.amount_paid
-                        )}
+                        {formatCurrency(selectedOrder.amount_paid)}
                       </strong>
                     </div>
 
                     <div>
                       <span>Balance Due</span>
                       <strong>
-                        {formatCurrency(
-                          selectedOrder.balance_due
-                        )}
+                        {formatCurrency(selectedOrder.balance_due)}
                       </strong>
                     </div>
-
                   </div>
 
                   {/* PAYMENTS */}
                   <div className="orders-detail-section">
-
                     <h3>
                       <CreditCard size={17} />
                       Payments
@@ -779,27 +808,18 @@ export default function Orders() {
                       </p>
                     ) : (
                       <div className="orders-payment-list">
+                        {selectedOrder.payments.map((payment, index) => (
+                          <div key={payment.id || index}>
+                            <span>
+                              {payment.payment_method} ·{" "}
+                              {payment.payment_status}
+                            </span>
 
-                        {selectedOrder.payments.map(
-                          (payment, index) => (
-                            <div key={payment.id || index}>
-
-                              <span>
-                                {payment.payment_method} ·{" "}
-                                {payment.payment_status}
-                              </span>
-
-                              <strong>
-                                {formatCurrency(payment.amount)}
-                              </strong>
-
-                            </div>
-                          )
-                        )}
-
+                            <strong>{formatCurrency(payment.amount)}</strong>
+                          </div>
+                        ))}
                       </div>
                     )}
-
                   </div>
 
                   {/* ORDER NOTES */}
@@ -812,7 +832,6 @@ export default function Orders() {
 
                   {/* MODAL ACTIONS */}
                   <div className="orders-modal-actions">
-
                     <button
                       type="button"
                       className="orders-next-status-btn"
@@ -822,53 +841,39 @@ export default function Orders() {
                       Print Invoice
                     </button>
 
-                    {nextStatus[selectedOrder.order_status] && (
+                    {getNextStatus(selectedOrder) && (
                       <button
                         className="orders-next-status-btn"
-                        disabled={
-                          updatingId === selectedOrder.id
-                        }
+                        disabled={updatingId === selectedOrder.id}
                         onClick={() =>
                           updateStatus(
                             selectedOrder,
-                            nextStatus[selectedOrder.order_status]
+                            getNextStatus(selectedOrder),
                           )
                         }
                       >
                         {updatingId === selectedOrder.id
                           ? "Updating..."
-                          : `Move to ${nextStatus[
-                              selectedOrder.order_status
-                            ].replaceAll("_", " ")}`}
+                          : `Move to ${getNextStatus(selectedOrder).replaceAll("_", " ")}`}
                       </button>
                     )}
 
                     {!["COMPLETED", "CANCELLED"].includes(
-                      selectedOrder.order_status
+                      selectedOrder.order_status,
                     ) && (
                       <button
                         className="orders-cancel-btn"
-                        disabled={
-                          updatingId === selectedOrder.id
-                        }
-                        onClick={() =>
-                          updateStatus(
-                            selectedOrder,
-                            "CANCELLED"
-                          )
-                        }
+                        disabled={updatingId === selectedOrder.id}
+                        onClick={() => updateStatus(selectedOrder, "CANCELLED")}
                       >
                         <XCircle size={16} />
                         Cancel Order
                       </button>
                     )}
-
                   </div>
-
                 </div>
               )
             )}
-
           </div>
         </div>
       )}
@@ -880,7 +885,6 @@ export default function Orders() {
           onClose={() => setShowInvoice(false)}
         />
       )}
-
     </div>
   );
 }

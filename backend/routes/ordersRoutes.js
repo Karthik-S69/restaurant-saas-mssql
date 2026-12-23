@@ -7,19 +7,23 @@ const authenticate = require("../middleware/authenticate");
 const {
   getOrders,
   getOrderDetails,
-  updateOrderStatus
+  updateOrderStatus,
+  createParcelConversion,
+  markParcelPacked,
+  handOverParcel,
 } = require("../controllers/ordersController");
 
 // All order routes require authentication.
 router.use(authenticate);
 
-// Get all orders.
+// Existing order routes.
 router.get("/", getOrders);
-
-// Get one order with its items and payments.
 router.get("/:id", getOrderDetails);
-
-// Update order status.
 router.patch("/:id/status", updateOrderStatus);
+
+// Parcel workflow.
+router.post("/:id/parcel", createParcelConversion);
+router.patch("/:id/parcel/packed", markParcelPacked);
+router.patch("/:id/parcel/hand-over", handOverParcel);
 
 module.exports = router;
