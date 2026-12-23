@@ -1,78 +1,89 @@
+
 const express = require("express");
 const router = express.Router();
 
 const authenticate = require("../middleware/authenticate");
-const financeAccess = require("../middleware/financeAccess");
+const branchAccess = require("../middleware/branchAccess");
+const authorizePermission = require("../middleware/authorizePermission");
 
 const {
-    getOverview,
-    getBankAccounts,
-    createBankAccount,
-    addIncome,
-    addExpense,
-    addFunds,
-    transferFunds,
-    getTransactions,
-    getInvoiceTransactions
+  getOverview,
+  getBankAccounts,
+  createBankAccount,
+  addIncome,
+  addExpense,
+  addFunds,
+  transferFunds,
+  getTransactions,
+  getInvoiceTransactions
 } = require("../controllers/financeController");
 
 // All Finance routes require authentication.
 router.use(authenticate);
 
-// Only users with Finance access can continue.
-router.use(financeAccess);
+// Verify restaurant membership and branch access.
+router.use("/branches/:branchId", branchAccess);
 
-// Finance dashboard overview
+// Finance dashboard overview.
 router.get(
-    "/branches/:branchId/overview",
-    getOverview
+  "/branches/:branchId/overview",
+  authorizePermission("finance.view_overview"),
+  getOverview
 );
 
-// Bank and cash accounts
+// Bank and cash accounts.
 router.get(
-    "/branches/:branchId/bank-accounts",
-    getBankAccounts
+  "/branches/:branchId/bank-accounts",
+  authorizePermission("finance.view_accounts"),
+  getBankAccounts
 );
 
 router.post(
-    "/branches/:branchId/bank-accounts",
-    createBankAccount
+  "/branches/:branchId/bank-accounts",
+  authorizePermission("finance.manage_accounts"),
+  createBankAccount
 );
 
-// Income
+// Income.
 router.post(
-    "/branches/:branchId/income",
-    addIncome
+  "/branches/:branchId/income",
+  authorizePermission("finance.add_income"),
+  addIncome
 );
 
-// Expenses
+// Expenses.
 router.post(
-    "/branches/:branchId/expenses",
-    addExpense
+  "/branches/:branchId/expenses",
+  authorizePermission("finance.add_expense"),
+  addExpense
 );
 
-// Add funds to an account
+// Add funds.
 router.post(
-    "/branches/:branchId/funds",
-    addFunds
+  "/branches/:branchId/funds",
+  authorizePermission("finance.manage_funds"),
+  addFunds
 );
 
-// Transfer between accounts
+// Transfer between accounts.
 router.post(
-    "/branches/:branchId/transfers",
-    transferFunds
+  "/branches/:branchId/transfers",
+  authorizePermission("finance.manage_funds"),
+  transferFunds
 );
 
-// Journal transactions
+// Journal transactions.
 router.get(
-    "/branches/:branchId/transactions",
-    getTransactions
+  "/branches/:branchId/transactions",
+  authorizePermission("finance.view_transactions"),
+  getTransactions
 );
 
-// Sales, purchases, expenses and other income
+// Sales, purchases, expenses and other income.
 router.get(
-    "/branches/:branchId/invoice-transactions",
-    getInvoiceTransactions
+  "/branches/:branchId/invoice-transactions",
+  authorizePermission("finance.view_invoices"),
+  getInvoiceTransactions
 );
 
 module.exports = router;

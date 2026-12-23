@@ -181,6 +181,7 @@ const getSalesDateRange = (period, timezone) => {
 function Dashboard() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [financePermission, setFinancePermission] = useState(false);
 
   const [activePage, setActivePage] = useState("Dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -296,9 +297,43 @@ function Dashboard() {
 
   const restaurantName = restaurant?.name || "My Restaurant";
   const restaurantRole = restaurant?.role || "Owner";
-  const canAccessFinance = ["owner", "admin"].includes(
-    String(restaurantRole).toLowerCase(),
-  );
+  const normalizedRole = String(restaurantRole).toLowerCase();
+  useEffect(() => {
+    const checkFinancePermission = async () => {
+      if (normalizedRole !== "manager") {
+        setFinancePermission(false);
+        return;
+      }
+
+      try {
+        const response = await api.get("/permissions");
+
+        const managerPermissions = response.data?.matrix?.manager || {};
+
+        console.log("Permissions API response:", response.data);
+        console.log("Manager permissions:", managerPermissions);
+        console.log(
+          "Finance overview permission:",
+          managerPermissions["finance.view_overview"],
+        );
+
+        setFinancePermission(
+          managerPermissions["finance.view_overview"] === true ||
+            managerPermissions["finance.view_overview"] === 1,
+        );
+      } catch (error) {
+        console.error("Finance permission check failed:", error);
+        setFinancePermission(false);
+      }
+    };
+
+    checkFinancePermission();
+  }, [normalizedRole]);
+
+  const canAccessFinance =
+    normalizedRole === "owner" ||
+    normalizedRole === "admin" ||
+    (normalizedRole === "manager" && financePermission);
   const canManagePermissions = ["owner", "admin", "manager"].includes(
     String(restaurantRole).toLowerCase(),
   );

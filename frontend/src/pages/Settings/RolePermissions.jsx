@@ -25,6 +25,7 @@ const MODULE_LABELS = {
   pos: "POS Billing",
   orders: "Orders",
   kitchen: "Kitchen Display",
+  analytics: "Branch Analytics",
   menu: "Menu Management",
   tables: "Table Management",
   customers: "Customers",

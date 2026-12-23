@@ -68,8 +68,12 @@ export default function FinanceDashboard() {
   });
 
   // Only active owner/admin memberships are eligible.
+  // Owner, Admin and Manager memberships can enter Finance.
+  // Individual Finance permissions are verified by the backend.
   const financeMemberships = memberships.filter((membership) =>
-    ["owner", "admin"].includes(String(membership.role || "").toLowerCase()),
+    ["owner", "admin", "manager"].includes(
+      String(membership.role || "").toLowerCase(),
+    ),
   );
 
   useEffect(() => {
@@ -138,8 +142,9 @@ export default function FinanceDashboard() {
 
       const data = response.data.data || response.data.branches || [];
 
-      const filtered = data.filter((branch) => branchIds.includes(branch.id));
-
+      const filtered = data.filter((branch) =>
+        branchIds.some((id) => String(id) === String(branch.id)),
+      );
       setBranches(filtered);
 
       if (filtered.length) {
@@ -160,19 +165,43 @@ export default function FinanceDashboard() {
 
       const config = { headers: getHeaders() };
 
-      const [overviewResponse, accountsResponse, transactionsResponse] =
-        await Promise.all([
+      // Load each section independently.
+      const [overviewResult, accountsResult, transactionsResult] =
+        await Promise.allSettled([
           api.get(`/finance/branches/${selectedBranch}/overview`, config),
           api.get(`/finance/branches/${selectedBranch}/bank-accounts`, config),
           api.get(`/finance/branches/${selectedBranch}/transactions`, config),
         ]);
 
-      setOverview(overviewResponse.data.data);
-      setAccounts(accountsResponse.data.data || []);
-      setTransactions(transactionsResponse.data.data || []);
-    } catch (err) {
-      console.error(err);
+      // Overview is required to display the main dashboard.
+      if (overviewResult.status === "fulfilled") {
+        setOverview(overviewResult.value.data.data);
+      } else {
+        console.error("Finance overview error:", overviewResult.reason);
+        setError(
+          overviewResult.reason?.response?.data?.message ||
+            "Unable to load Finance overview.",
+        );
+        return;
+      }
 
+      // Accounts are optional if the user lacks View Accounts permission.
+      if (accountsResult.status === "fulfilled") {
+        setAccounts(accountsResult.value.data.data || []);
+      } else {
+        console.warn("Bank accounts unavailable:", accountsResult.reason);
+        setAccounts([]);
+      }
+
+      // Transactions are optional if the user lacks View Transactions permission.
+      if (transactionsResult.status === "fulfilled") {
+        setTransactions(transactionsResult.value.data.data || []);
+      } else {
+        console.warn("Transactions unavailable:", transactionsResult.reason);
+        setTransactions([]);
+      }
+    } catch (err) {
+      console.error("Finance loading error:", err);
       setError(
         err.response?.data?.message || "Unable to load financial information.",
       );
