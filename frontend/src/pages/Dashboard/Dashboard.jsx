@@ -24,7 +24,7 @@ import FinanceDashboard from "../Finance/FinanceDashboard";
 import NotificationBell from "../../components/NotificationBell";
 import OnlineDelivery from "../OnlineDelivery/OnlineDelivery";
 import OnlineOrders from "../OnlineOrders/OnlineOrders";
-
+import BranchAnalysis from "../BranchAnalysis/BranchAnalysis";
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -56,6 +56,7 @@ import {
   Tags,
   Wallet,
   ShieldCheck,
+  GitCompare,
 } from "lucide-react";
 
 import {
@@ -109,6 +110,7 @@ const navigation = [
     items: [
       { name: "Reports", icon: BarChart3 },
       { name: "Finance", icon: Wallet },
+      { name: "Branch Analysis", icon: GitCompare },
       { name: "Settings", icon: Settings },
       { name: "Role & Permissions", icon: ShieldCheck },
     ],
@@ -182,6 +184,9 @@ function Dashboard() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [financePermission, setFinancePermission] = useState(false);
+  const [branchAnalysisPermissions, setBranchAnalysisPermissions] = useState(
+    {},
+  );
 
   const [activePage, setActivePage] = useState("Dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -298,6 +303,37 @@ function Dashboard() {
   const restaurantName = restaurant?.name || "My Restaurant";
   const restaurantRole = restaurant?.role || "Owner";
   const normalizedRole = String(restaurantRole).toLowerCase();
+  useEffect(() => {
+    const checkBranchAnalysisPermissions = async () => {
+      if (normalizedRole === "owner") {
+        setBranchAnalysisPermissions({
+          "branch_analysis.view": true,
+          "branch_analysis.view_sales": true,
+          "branch_analysis.view_expenses": true,
+          "branch_analysis.view_profit": true,
+          "branch_analysis.view_details": true,
+        });
+        return;
+      }
+
+      try {
+        const response = await api.get("/permissions");
+        const rolePermissions = response.data?.matrix?.[normalizedRole] || {};
+
+        setBranchAnalysisPermissions(rolePermissions);
+      } catch (error) {
+        console.error("Branch Analysis permission check failed:", error);
+        setBranchAnalysisPermissions({});
+      }
+    };
+
+    checkBranchAnalysisPermissions();
+  }, [normalizedRole]);
+
+  const canAccessBranchAnalysis =
+    branchAnalysisPermissions["branch_analysis.view"] === true ||
+    branchAnalysisPermissions["branch_analysis.view"] === 1;
+
   useEffect(() => {
     const checkFinancePermission = async () => {
       if (normalizedRole !== "manager") {
@@ -574,6 +610,10 @@ function Dashboard() {
           {navigation.map((group) => {
             const visibleItems = group.items.filter((item) => {
               if (item.name === "Finance") return canAccessFinance;
+
+              if (item.name === "Branch Analysis") {
+                return canAccessBranchAnalysis;
+              }
 
               if (item.name === "Role & Permissions") {
                 return canManagePermissions;
@@ -1404,6 +1444,18 @@ function Dashboard() {
 
                   <h2>Access denied</h2>
                   <p>You do not have permission to access Finance.</p>
+                </section>
+              )
+            ) : activePage === "Branch Analysis" ? (
+              canAccessBranchAnalysis ? (
+                <BranchAnalysis permissions={branchAnalysisPermissions} />
+              ) : (
+                <section className="module-placeholder">
+                  <div className="placeholder-icon">
+                    <ShieldCheck size={30} />
+                  </div>
+                  <h2>Access denied</h2>
+                  <p>You do not have permission to access Branch Analysis.</p>
                 </section>
               )
             ) : (

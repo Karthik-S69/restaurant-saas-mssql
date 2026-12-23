@@ -40,6 +40,9 @@ const MODULE_LABELS = {
   branch_settings: "Branch Settings",
   restaurant_settings: "Restaurant Settings",
   notifications: "Notifications",
+  branch_analysis: "Branch Analysis",
+  finance: "Finance",
+  analytics: "Analytics",
 };
 
 export default function RolePermissions() {

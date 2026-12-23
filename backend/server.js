@@ -34,7 +34,7 @@ const recipeRoutes = require("./routes/recipeRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
 const financeRoutes = require("./routes/financeRoutes");
 const permissionsRoutes = require("./routes/permissionsRoutes");
-
+const branchAnalysisRoutes = require("./routes/branchAnalysisRoutes");
 const app = express();
 
 app.disable("x-powered-by");
@@ -159,6 +159,9 @@ app.use("/api/recipes", recipeRoutes);
 
 // Finance & Accounts endpoints
 app.use("/api/finance", financeRoutes);
+
+// Branch Analysis endpoints
+app.use("/api/branch-analysis", branchAnalysisRoutes);
 
 // Notification endpoints
 app.use("/api/notifications", notificationRoutes);
