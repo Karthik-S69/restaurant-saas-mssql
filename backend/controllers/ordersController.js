@@ -3,21 +3,23 @@ const { getRequirements, roundQuantity } = require("../utils/recipeStock");
 const { createJournalEntry } = require("../services/accountingService");
 
 // Get the logged-in user's selected active restaurant membership.
-async function getMembership(userId, membershipId) {
-  if (!membershipId) {
-    return null;
-  }
+// Resolve the authenticated membership AND its selected branch. Never fall
+// back to the membership's primary branch or an unfiltered restaurant query.
+async function getMembership(userId, membershipId, selectedBranchId) {
+  if (!membershipId || !selectedBranchId) return null;
+
+  const branchId = Number(selectedBranchId);
+  if (!Number.isSafeInteger(branchId) || branchId <= 0) return null;
 
   const pool = await getPool();
-
-  const result = await pool
-    .request()
+  const result = await pool.request()
     .input("userId", sql.BigInt, userId)
-    .input("membershipId", sql.BigInt, membershipId).query(`
+    .input("membershipId", sql.BigInt, membershipId)
+    .query(`
       SELECT TOP (1)
         id AS membership_id,
         restaurant_id,
-        branch_id,
+        branch_id AS primary_branch_id,
         role
       FROM restaurant_memberships
       WHERE id = @membershipId
@@ -25,7 +27,41 @@ async function getMembership(userId, membershipId) {
         AND status = 'active'
     `);
 
-  return result.recordset[0] || null;
+  const membership = result.recordset[0];
+  if (!membership) return null;
+
+  const branchResult = await pool.request()
+    .input("branchId", sql.BigInt, branchId)
+    .input("restaurantId", sql.BigInt, membership.restaurant_id)
+    .query(`
+      SELECT TOP (1) id
+      FROM branches
+      WHERE id = @branchId
+        AND restaurant_id = @restaurantId
+        AND is_active = 1
+    `);
+
+  if (branchResult.recordset.length === 0) return null;
+
+  const role = String(membership.role || "").toLowerCase();
+  if (!["owner", "admin"].includes(role)) {
+    const assignment = await pool.request()
+      .input("membershipId", sql.BigInt, membership.membership_id)
+      .input("branchId", sql.BigInt, branchId)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .query(`
+        SELECT TOP (1) 1 AS assigned
+        FROM membership_branches
+        WHERE membership_id = @membershipId
+          AND branch_id = @branchId
+          AND restaurant_id = @restaurantId
+      `);
+    if (assignment.recordset.length === 0) return null;
+  }
+
+  // Existing controller queries use membership.branch_id for their branch
+  // predicates. Set it to the branch authenticated in the JWT.
+  return { ...membership, branch_id: branchId };
 }
 
 const allowedRoles = [
@@ -69,6 +105,7 @@ exports.getOrders = async (req, res) => {
     const membership = await getMembership(
       req.user.userId,
       req.user.membershipId,
+      req.user.branchId,
     );
 
     if (!membership) {
@@ -96,25 +133,16 @@ exports.getOrders = async (req, res) => {
 
     request.input("restaurantId", sql.BigInt, membership.restaurant_id);
 
-    // Branch access restriction.
-    if (membership.branch_id !== null) {
-      conditions.push("o.branch_id = @branchId");
-
-      request.input("branchId", sql.BigInt, membership.branch_id);
-    } else if (branchId) {
-      const selectedBranch = Number(branchId);
-
-      if (!Number.isSafeInteger(selectedBranch) || selectedBranch <= 0) {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid branch.",
-        });
-      }
-
-      conditions.push("o.branch_id = @branchId");
-
-      request.input("branchId", sql.BigInt, selectedBranch);
+    // The JWT is the source of truth. A query parameter may not switch scope.
+    if (branchId && String(branchId) !== String(membership.branch_id)) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have access to the selected branch.",
+      });
     }
+    conditions.push("o.branch_id = @branchId");
+    request.input("branchId", sql.BigInt, membership.branch_id);
+
 
     // Status filter.
     if (status) {
@@ -251,6 +279,7 @@ exports.getOrderDetails = async (req, res) => {
     const membership = await getMembership(
       req.user.userId,
       req.user.membershipId,
+      req.user.branchId,
     );
 
     if (!membership) {
@@ -401,6 +430,7 @@ exports.updateOrderStatus = async (req, res) => {
     const membership = await getMembership(
       req.user.userId,
       req.user.membershipId,
+      req.user.branchId,
     );
 
     if (!membership) {
@@ -1089,6 +1119,7 @@ exports.createParcelConversion = async (req, res) => {
     const membership = await getMembership(
       req.user.userId,
       req.user.membershipId,
+      req.user.branchId,
     );
 
     if (!membership) {
@@ -1390,6 +1421,7 @@ exports.markParcelPacked = async (req, res) => {
     const membership = await getMembership(
       req.user.userId,
       req.user.membershipId,
+      req.user.branchId,
     );
 
     if (!membership) {
@@ -1477,6 +1509,7 @@ exports.handOverParcel = async (req, res) => {
     const membership = await getMembership(
       req.user.userId,
       req.user.membershipId,
+      req.user.branchId,
     );
 
     if (!membership) {

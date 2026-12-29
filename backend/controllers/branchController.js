@@ -27,50 +27,88 @@ async function getMembership(userId, requestedRestaurantId = null) {
   return result.recordset[0] || null;
 }
 
+// Get the exact active membership from the authenticated JWT.
 async function getRequestMembership(req) {
-  const rawRestaurantId = req.headers["x-restaurant-id"];
-
-  if (
-    rawRestaurantId !== undefined &&
-    (!/^\d+$/.test(String(rawRestaurantId)) ||
-      !Number.isSafeInteger(Number(rawRestaurantId)) ||
-      Number(rawRestaurantId) <= 0)
-  ) {
+  if (!req.user?.userId || !req.user?.membershipId) {
     return null;
   }
 
-  return getMembership(
-    req.user.userId,
-    rawRestaurantId ? Number(rawRestaurantId) : null
-  );
+  const pool = await getPool();
+
+  const result = await pool
+    .request()
+    .input("userId", sql.BigInt, req.user.userId)
+    .input("membershipId", sql.BigInt, req.user.membershipId)
+    .input("restaurantId", sql.BigInt, req.user.restaurantId)
+    .query(`
+      SELECT
+        id AS membership_id,
+        user_id,
+        restaurant_id,
+        role,
+        branch_id
+      FROM restaurant_memberships
+      WHERE id = @membershipId
+        AND user_id = @userId
+        AND restaurant_id = @restaurantId
+        AND status = 'active'
+    `);
+
+  return result.recordset[0] || null;
 }
 
 // GET: List branches.
+// GET: List only branches the authenticated membership can access.
 exports.getBranches = async (req, res, next) => {
   try {
     const membership = await getRequestMembership(req);
 
     if (!membership) {
-      return res.status(404).json({
+      return res.status(403).json({
         success: false,
-        message: "No active restaurant membership found."
+        message: "No active restaurant membership found.",
       });
     }
 
     const pool = await getPool();
 
-    const result = await pool.request()
+    const result = await pool
+      .request()
       .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .input("membershipId", sql.BigInt, membership.membership_id)
+      .input(
+        "role",
+        sql.NVarChar(50),
+        String(membership.role).toLowerCase()
+      )
       .query(`
-        SELECT *
-        FROM branches
-        WHERE restaurant_id = @restaurantId
-        ORDER BY id DESC
+        SELECT DISTINCT
+          b.id,
+          b.branch_code,
+          b.branch_name,
+          b.address,
+          b.city,
+          b.state,
+          b.postal_code,
+          b.phone,
+          b.is_active
+        FROM branches b
+        LEFT JOIN membership_branches mb
+          ON mb.branch_id = b.id
+         AND mb.membership_id = @membershipId
+         AND mb.restaurant_id = b.restaurant_id
+        WHERE b.restaurant_id = @restaurantId
+          AND b.is_active = 1
+          AND (
+            @role IN ('owner', 'admin')
+            OR mb.branch_id IS NOT NULL
+          )
+        ORDER BY b.branch_name ASC
       `);
 
     return res.json({
       success: true,
-      branches: result.recordset
+      branches: result.recordset,
     });
   } catch (error) {
     next(error);

@@ -181,7 +181,14 @@ const getSalesDateRange = (period, timezone) => {
 };
 
 function Dashboard() {
-  const { user, logout } = useAuth();
+  const {
+    user,
+    logout,
+    activeBranch,
+    availableBranches,
+    setActiveBranch,
+    branchSwitching,
+  } = useAuth();
   const navigate = useNavigate();
   const [financePermission, setFinancePermission] = useState(false);
   const [branchAnalysisPermissions, setBranchAnalysisPermissions] = useState(
@@ -228,7 +235,7 @@ function Dashboard() {
 
   useEffect(() => {
     fetchDashboard();
-  }, []);
+  }, [activeBranch?.branch_id]);
 
   // Reload only the sales graph when its date range changes.
   const fetchSalesRange = async (from, to) => {
@@ -529,22 +536,28 @@ function Dashboard() {
         </div>
 
         {/* Restaurant Workspace Dropdown */}
+
+        {/* Active Branch Selector */}
         <div className="restaurant-dropdown-wrapper">
           <button
             className={`sidebar-restaurant ${
               restaurantDropdownOpen ? "dropdown-active" : ""
             }`}
-            onClick={() => setRestaurantDropdownOpen((prev) => !prev)}
+            onClick={() => setRestaurantDropdownOpen((previous) => !previous)}
             aria-expanded={restaurantDropdownOpen}
-            aria-label="Open restaurant workspace menu"
+            disabled={branchSwitching}
           >
             <div className="restaurant-avatar">
-              <Utensils size={19} />
+              <Building2 size={19} />
             </div>
 
             <div className="restaurant-info">
-              <strong>{restaurantName}</strong>
-              <span>{restaurantRole} account</span>
+              <strong>{activeBranch?.branch_name || "Select Branch"}</strong>
+              <span>
+                {branchSwitching
+                  ? "Switching branch..."
+                  : restaurantRole + " account"}
+              </span>
             </div>
 
             <ChevronDown
@@ -558,11 +571,68 @@ function Dashboard() {
           {restaurantDropdownOpen && (
             <div className="restaurant-dropdown-menu">
               <div className="restaurant-dropdown-header">
-                <span className="restaurant-dropdown-label">WORKSPACE</span>
+                <span className="restaurant-dropdown-label">SELECT BRANCH</span>
 
                 <strong>{restaurantName}</strong>
 
-                <span>{restaurantRole} account</span>
+                <span>
+                  {availableBranches.length} available branch
+                  {availableBranches.length === 1 ? "" : "es"}
+                </span>
+              </div>
+
+              <div className="restaurant-dropdown-divider" />
+
+              <div className="branch-selector-list">
+                {availableBranches.length > 0 ? (
+                  availableBranches.map((branch) => {
+                    const branchId = branch.branch_id ?? branch.id;
+
+                    const isSelected =
+                      String(activeBranch?.branch_id) === String(branchId);
+
+                    return (
+                      <button
+                        key={branchId}
+                        type="button"
+                        className={`restaurant-dropdown-item ${
+                          isSelected ? "active-branch-item" : ""
+                        }`}
+                        disabled={branchSwitching || isSelected}
+                        onClick={async () => {
+                          try {
+                            await setActiveBranch(branch);
+                            setRestaurantDropdownOpen(false);
+                            setActivePage("Dashboard");
+                          } catch (error) {
+                            console.error("Branch switch error:", error);
+
+                            alert(
+                              error.response?.data?.message ||
+                                error.message ||
+                                "Unable to switch branch.",
+                            );
+                          }
+                        }}
+                      >
+                        <Building2 size={17} />
+
+                        <span>
+                          {branch.branch_name || branch.name}
+                          {branch.branch_code ? ` (${branch.branch_code})` : ""}
+                        </span>
+
+                        {isSelected && (
+                          <span className="branch-selected-check">✓</span>
+                        )}
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="restaurant-dropdown-item">
+                    No branches available
+                  </div>
+                )}
               </div>
 
               <div className="restaurant-dropdown-divider" />

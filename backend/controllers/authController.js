@@ -20,13 +20,14 @@ function createSlug(value) {
 }
 
 // Create JWT with optional selected restaurant membership.
-function createToken(userId, membership = null) {
+// Create JWT with optional selected restaurant membership and branch.
+function createToken(userId, membership = null, selectedBranchId = null) {
   const payload = { userId };
 
   if (membership) {
     payload.membershipId = membership.membership_id;
     payload.restaurantId = membership.restaurant_id;
-    payload.branchId = membership.branch_id;
+    payload.branchId = selectedBranchId ?? membership.branch_id ?? null;
     payload.role = membership.role;
   }
 
@@ -62,9 +63,9 @@ async function attachMembershipBranches(pool, userId, memberships) {
         ON b.restaurant_id = rm.restaurant_id
        AND b.is_active = 1
        AND (
-            rm.role = 'owner'
-            OR b.id = mb.branch_id
-       )
+     rm.role IN ('owner', 'admin')
+     OR b.id = mb.branch_id
+    )
 
       WHERE rm.user_id = @userId
         AND rm.status = 'active'
@@ -93,7 +94,9 @@ async function attachMembershipBranches(pool, userId, memberships) {
   return memberships.map((membership) => ({
     ...membership,
     branches: branchMap.get(String(membership.membership_id)) || [],
-    hasAllBranchAccess: membership.role === "owner",
+    hasAllBranchAccess: ["owner", "admin"].includes(
+      String(membership.role).toLowerCase(),
+    ),
   }));
 }
 
@@ -485,7 +488,6 @@ exports.selectMembership = async (req, res) => {
       message: "Workspace selected successfully.",
       activeMembership: membershipWithBranches,
     });
-    
   } catch (error) {
     console.error("Membership selection error:", error.message);
 
@@ -500,7 +502,145 @@ exports.selectMembership = async (req, res) => {
 // CURRENT LOGGED-IN USER
 // Restore active membership after page refresh.
 // ======================================================
+// ======================================================
+// SELECT ACTIVE BRANCH
+// Validate access before updating the authenticated JWT.
+// ======================================================
 
+exports.selectBranch = async (req, res) => {
+  const { branchId } = req.body;
+
+  if (
+    branchId === undefined ||
+    branchId === null ||
+    !/^\d+$/.test(String(branchId)) ||
+    !Number.isSafeInteger(Number(branchId)) ||
+    Number(branchId) <= 0
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "A valid branch selection is required.",
+    });
+  }
+
+  if (!req.user.membershipId || !req.user.restaurantId) {
+    return res.status(403).json({
+      success: false,
+      message: "Please select a restaurant membership first.",
+    });
+  }
+
+  try {
+    const pool = await getPool();
+
+    // Verify that this membership belongs to the logged-in user.
+    const membershipResult = await pool
+      .request()
+      .input("membershipId", sql.BigInt, req.user.membershipId)
+      .input("userId", sql.BigInt, req.user.userId)
+      .input("restaurantId", sql.BigInt, req.user.restaurantId).query(`
+        SELECT
+          rm.id AS membership_id,
+          rm.restaurant_id,
+          rm.user_id,
+          rm.role,
+          rm.branch_id
+        FROM restaurant_memberships rm
+        INNER JOIN users u
+          ON u.id = rm.user_id
+        INNER JOIN restaurants r
+          ON r.id = rm.restaurant_id
+        WHERE rm.id = @membershipId
+          AND rm.user_id = @userId
+          AND rm.restaurant_id = @restaurantId
+          AND rm.status = 'active'
+          AND u.is_active = 1
+          AND r.status IN ('trial', 'active')
+      `);
+
+    if (membershipResult.recordset.length === 0) {
+      return res.status(403).json({
+        success: false,
+        message: "Your restaurant membership is no longer active.",
+      });
+    }
+
+    const membership = membershipResult.recordset[0];
+
+    // Verify that the branch is active and belongs to this restaurant.
+    const branchResult = await pool
+      .request()
+      .input("branchId", sql.BigInt, Number(branchId))
+      .input("restaurantId", sql.BigInt, membership.restaurant_id).query(`
+        SELECT
+          id AS branch_id,
+          branch_code,
+          branch_name,
+          city,
+          state
+        FROM branches
+        WHERE id = @branchId
+          AND restaurant_id = @restaurantId
+          AND is_active = 1
+      `);
+
+    if (branchResult.recordset.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Branch not found or inactive.",
+      });
+    }
+
+    const normalizedRole = String(membership.role).toLowerCase();
+    const hasAllBranchAccess = ["owner", "admin"].includes(normalizedRole);
+
+    // Non-owner/admin users must have an explicit branch assignment.
+    if (!hasAllBranchAccess) {
+      const assignmentResult = await pool
+        .request()
+        .input("membershipId", sql.BigInt, membership.membership_id)
+        .input("branchId", sql.BigInt, Number(branchId))
+        .input("restaurantId", sql.BigInt, membership.restaurant_id).query(`
+          SELECT TOP (1) 1 AS assigned
+          FROM membership_branches
+          WHERE membership_id = @membershipId
+            AND branch_id = @branchId
+            AND restaurant_id = @restaurantId
+        `);
+
+      if (assignmentResult.recordset.length === 0) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not assigned to this branch.",
+        });
+      }
+    }
+
+    const selectedBranch = branchResult.recordset[0];
+
+    // Issue a new JWT with the validated branch context.
+    const token = createToken(
+      req.user.userId,
+      membership,
+      selectedBranch.branch_id,
+    );
+
+    setAuthCookie(res, token);
+
+    return res.json({
+      success: true,
+      message: "Branch selected successfully.",
+      activeBranch: selectedBranch,
+    });
+  } catch (error) {
+    console.error("Branch selection error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to select branch. Please try again.",
+    });
+  }
+};
 exports.me = async (req, res) => {
   try {
     const pool = await getPool();
@@ -556,11 +696,17 @@ exports.me = async (req, res) => {
         ) || null
       : null;
 
+    const activeBranch =
+      activeMembership?.branches?.find(
+        (branch) => String(branch.branch_id) === String(req.user.branchId),
+      ) || null;
+
     return res.json({
       success: true,
       user: userResult.recordset[0],
       memberships,
       activeMembership,
+      activeBranch,
     });
   } catch (error) {
     console.error("User lookup error:", error.message);

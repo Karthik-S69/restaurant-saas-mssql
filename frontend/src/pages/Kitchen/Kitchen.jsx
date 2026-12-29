@@ -12,6 +12,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import api from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import "./Kitchen.css";
 
 const formatTime = (date) => {
@@ -35,6 +36,8 @@ const formatElapsed = (date) => {
 };
 
 function Kitchen() {
+  const { activeBranch } = useAuth();
+  const activeBranchId = activeBranch?.branch_id ?? null;
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -83,9 +86,15 @@ function Kitchen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [activeBranchId]);
 
   useEffect(() => {
+    if (!activeBranchId) {
+      setOrders([]);
+      setLoading(false);
+      return undefined;
+    }
+
     loadKitchenOrders(true);
 
     const interval = setInterval(() => {
@@ -93,7 +102,7 @@ function Kitchen() {
     }, 15000);
 
     return () => clearInterval(interval);
-  }, [loadKitchenOrders]);
+  }, [activeBranchId, loadKitchenOrders]);
 
   const updateStatus = async (order, newStatus) => {
     try {

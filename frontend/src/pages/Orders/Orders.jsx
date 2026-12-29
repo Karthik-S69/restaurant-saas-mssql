@@ -68,7 +68,6 @@ export default function Orders() {
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("ALL");
-  const [branchId, setBranchId] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
 
@@ -90,7 +89,6 @@ export default function Orders() {
 
       if (search.trim()) params.search = search.trim();
       if (status !== "ALL") params.status = status;
-      if (branchId) params.branchId = branchId;
       if (from) params.from = from;
       if (to) params.to = to;
 
@@ -105,7 +103,7 @@ export default function Orders() {
     } finally {
       setLoading(false);
     }
-  }, [search, status, branchId, from, to]);
+  }, [search, status, from, to]);
 
   // AUTOMATICALLY LOAD WHEN FILTERS CHANGE
   useEffect(() => {
@@ -235,7 +233,6 @@ export default function Orders() {
     setSearchInput("");
     setSearch("");
     setStatus("ALL");
-    setBranchId("");
     setFrom("");
     setTo("");
   };
@@ -386,18 +383,6 @@ export default function Orders() {
                 </option>
               ))}
             </select>
-          </label>
-
-          {/* BRANCH FILTER */}
-          <label>
-            Branch ID
-            <input
-              type="number"
-              min="1"
-              placeholder="All branches"
-              value={branchId}
-              onChange={(event) => setBranchId(event.target.value)}
-            />
           </label>
 
           {/* FROM DATE */}

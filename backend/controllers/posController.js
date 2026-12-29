@@ -14,22 +14,58 @@ function fromPaise(amount) {
   return (amount / 100).toFixed(2);
 }
 
-async function getMembership(userId) {
-  const pool = await getPool();
+async function getMembership(userId, membershipId, selectedBranchId) {
+  if (!membershipId || !selectedBranchId) return null;
+  const branchId = Number(selectedBranchId);
+  if (!Number.isSafeInteger(branchId) || branchId <= 0) return null;
 
-  const result = await pool.request().input("userId", sql.BigInt, userId)
+  const pool = await getPool();
+  const result = await pool.request()
+    .input("userId", sql.BigInt, userId)
+    .input("membershipId", sql.BigInt, membershipId)
     .query(`
       SELECT TOP (1)
+        id AS membership_id,
         restaurant_id,
-        branch_id,
-        role
+        branch_id AS primary_branch_id,
+        LOWER(role) AS role
       FROM restaurant_memberships
-      WHERE user_id = @userId
+      WHERE id = @membershipId
+        AND user_id = @userId
         AND status = 'active'
-      ORDER BY id ASC
     `);
 
-  return result.recordset[0] || null;
+  const membership = result.recordset[0];
+  if (!membership) return null;
+
+  const branch = await pool.request()
+    .input("branchId", sql.BigInt, branchId)
+    .input("restaurantId", sql.BigInt, membership.restaurant_id)
+    .query(`
+      SELECT TOP (1) id
+      FROM branches
+      WHERE id = @branchId
+        AND restaurant_id = @restaurantId
+        AND is_active = 1
+    `);
+  if (!branch.recordset.length) return null;
+
+  if (!["owner", "admin"].includes(membership.role)) {
+    const assignment = await pool.request()
+      .input("membershipId", sql.BigInt, membership.membership_id)
+      .input("branchId", sql.BigInt, branchId)
+      .input("restaurantId", sql.BigInt, membership.restaurant_id)
+      .query(`
+        SELECT TOP (1) 1 AS assigned
+        FROM membership_branches
+        WHERE membership_id = @membershipId
+          AND branch_id = @branchId
+          AND restaurant_id = @restaurantId
+      `);
+    if (!assignment.recordset.length) return null;
+  }
+
+  return { ...membership, branch_id: branchId };
 }
 
 // ==========================================
@@ -49,7 +85,11 @@ exports.getPosMenu = async (req, res) => {
       });
     }
 
-    const membership = await getMembership(userId);
+    if (String(branchId) !== String(req.user.branchId)) {
+      return res.status(403).json({ success: false, message: "POS is restricted to your active branch." });
+    }
+
+    const membership = await getMembership(userId, req.user.membershipId, req.user.branchId);
 
     if (!membership) {
       return res.status(403).json({
@@ -217,6 +257,13 @@ exports.createOrder = async (req, res) => {
       });
     }
 
+    if (String(branchId) !== String(req.user.branchId)) {
+      return res.status(403).json({
+        success: false,
+        message: "Orders can only be created for your active branch.",
+      });
+    }
+
     const validOrderTypes = ["DINE_IN", "TAKEAWAY", "DELIVERY"];
 
     if (!validOrderTypes.includes(order_type)) {
@@ -326,7 +373,7 @@ exports.createOrder = async (req, res) => {
     // 2. CHECK RESTAURANT MEMBERSHIP
     // --------------------------------------
 
-    const membership = await getMembership(userId);
+    const membership = await getMembership(userId, req.user.membershipId, req.user.branchId);
 
     if (!membership) {
       return res.status(403).json({
@@ -913,7 +960,7 @@ exports.getOrderInvoice = async (req, res) => {
       });
     }
 
-    const membership = await getMembership(userId);
+    const membership = await getMembership(userId, req.user.membershipId, req.user.branchId);
 
     if (!membership) {
       return res.status(403).json({

@@ -785,3 +785,25 @@
     grid-template-columns: 1fr;
   }
 }
+
+.branch-selector-list {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.active-branch-item {
+  background: #edf7f0;
+  color: #158052;
+  font-weight: 600;
+}
+
+.branch-selected-check {
+  margin-left: auto;
+  color: #158052;
+  font-weight: 700;
+}
+
+.branch-selector-list .restaurant-dropdown-item:disabled {
+  opacity: 1;
+  cursor: default;
+}

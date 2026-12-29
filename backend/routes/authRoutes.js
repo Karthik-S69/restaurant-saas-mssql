@@ -15,7 +15,12 @@ router.post(
   authenticate,
   authController.selectMembership
 );
-
+// Active branch selection
+router.post(
+  "/select-branch",
+  authenticate,
+  authController.selectBranch
+);
 // Authenticated user
 router.get("/me", authenticate, authController.me);
 

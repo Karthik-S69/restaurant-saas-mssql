@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import api from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import "./POS.css";
 
 const formatCurrency = (amount) =>
@@ -84,9 +85,9 @@ const formatSqlLocalDateTime = (value) => {
 
 function POS() {
   const navigate = useNavigate();
+  const { activeBranch } = useAuth();
 
-  const [branches, setBranches] = useState([]);
-  const [branchId, setBranchId] = useState("1");
+  const [branchId, setBranchId] = useState("");
   const [branch, setBranch] = useState(null);
 
   // Dining table selection for dine-in orders
@@ -132,25 +133,6 @@ function POS() {
   const [invoiceData, setInvoiceData] = useState(null);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoiceError, setInvoiceError] = useState("");
-
-  // Load available branches
-  const loadBranches = async () => {
-    try {
-      const response = await api.get("/branches");
-      const availableBranches = getArray(response, "branches");
-
-      setBranches(availableBranches);
-
-      if (availableBranches.length > 0) {
-        const firstBranchId = String(availableBranches[0].id);
-        setBranchId(firstBranchId);
-      }
-    } catch (err) {
-      console.error("Branch loading error:", err);
-      // Branch ID 1 is the existing test branch.
-      setBranchId("1");
-    }
-  };
 
   // Load menu for the selected branch
   const loadMenu = async (selectedBranchId = branchId) => {
@@ -207,18 +189,27 @@ function POS() {
     }
   };
 
+  // POS always follows the branch selected in the application header.
   useEffect(() => {
-    loadBranches();
-  }, []);
-
-  useEffect(() => {
-    if (branchId) {
-      loadMenu(branchId);
-      loadTables(branchId);
+    const selectedId = activeBranch?.branch_id;
+    if (!selectedId) {
+      setBranchId("");
+      setBranch(null);
+      setMenuItems([]);
+      setCategories([]);
+      setTables([]);
       setCart([]);
       setSelectedTableId("");
+      return;
     }
-  }, [branchId]);
+
+    const id = String(selectedId);
+    setBranchId(id);
+    setCart([]);
+    setSelectedTableId("");
+    loadMenu(id);
+    loadTables(id);
+  }, [activeBranch?.branch_id]);
 
   const filteredItems = useMemo(() => {
     return menuItems.filter((item) => {
@@ -1322,22 +1313,9 @@ function POS() {
           <div className="pos-branch-select">
             <label htmlFor="pos-branch">Branch</label>
 
-            {branches.length > 0 ? (
-              <select
-                id="pos-branch"
-                value={branchId}
-                onChange={(event) => setBranchId(event.target.value)}
-                disabled={paymentPending}
-              >
-                {branches.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.branch_name || item.name || item.branch_code}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span>{branch?.branch_name || "Branch 1"}</span>
-            )}
+            <span>
+              {activeBranch?.branch_name || branch?.branch_name || "No active branch"}
+            </span>
           </div>
 
           <button
