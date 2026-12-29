@@ -535,6 +535,8 @@ exports.updateOrderStatus = async (req, res) => {
     };
 
     // Deduct recipe ingredients exactly once, only on READY -> COMPLETED.
+
+    // Complete the order without ever deducting the same inventory twice.
     if (
       ["READY", "SERVED"].includes(currentStatus) &&
       order_status === "COMPLETED"
@@ -561,169 +563,318 @@ exports.updateOrderStatus = async (req, res) => {
         orderItemsResult.recordset,
       );
 
-      const requirements = recipeResult.requirements;
-      inventoryConsumption.missingRecipeItems = recipeResult.missingRecipeItems;
+      const requirements = recipeResult.requirements || [];
+      inventoryConsumption.missingRecipeItems =
+        recipeResult.missingRecipeItems || [];
 
-      // Lock and validate every ingredient before changing any stock.
-      const lockedStocks = [];
-      const insufficient = [];
+      // Read existing usage records for this order.
+      const usageResult = await new sql.Request(transaction)
+        .input("restaurantId", sql.BigInt, membership.restaurant_id)
+        .input("branchId", sql.BigInt, currentOrder.branch_id)
+        .input("orderId", sql.BigInt, orderId).query(`
+          SELECT
+            inventory_item_id,
+            quantity,
+            unit_cost,
+            quantity_after
+          FROM stock_transactions WITH (UPDLOCK, HOLDLOCK)
+          WHERE restaurant_id = @restaurantId
+            AND branch_id = @branchId
+            AND reference_type = 'ORDER'
+            AND reference_id = @orderId
+            AND transaction_type = 'USAGE'
+        `);
 
-      for (const requirement of requirements) {
-        const stockResult = await new sql.Request(transaction)
-          .input("restaurantId", sql.BigInt, membership.restaurant_id)
-          .input("branchId", sql.BigInt, currentOrder.branch_id)
-          .input("itemId", sql.BigInt, requirement.inventory_item_id).query(`
-            SELECT TOP (1)
-              id,
-              current_quantity,
-              average_cost
-            FROM branch_inventory WITH (UPDLOCK, HOLDLOCK)
-            WHERE restaurant_id = @restaurantId
-              AND branch_id = @branchId
-              AND inventory_item_id = @itemId
-              AND is_active = 1
-          `);
-
-        const stock = stockResult.recordset[0] || null;
-        const available = stock ? Number(stock.current_quantity || 0) : 0;
-        const required = Number(requirement.required_quantity);
-
-        if (!stock || available + 0.000001 < required) {
-          insufficient.push({
-            inventory_item_id: requirement.inventory_item_id,
-            item_name: requirement.item_name,
-            unit: requirement.unit,
-            required_quantity: required,
-            available_quantity: available,
-            short_quantity: roundQuantity(Math.max(0, required - available)),
-          });
-        } else {
-          lockedStocks.push({
-            ...requirement,
-            stock_id: stock.id,
-            quantity_before: available,
-            quantity_after: roundQuantity(available - required),
-            average_cost: Number(stock.average_cost || 0),
-          });
-        }
-      }
-
-      if (insufficient.length) {
-        const error = new Error(
-          "Insufficient ingredient stock. Order was not completed.",
-        );
-        error.statusCode = 409;
-        error.stockShortages = insufficient;
-        throw error;
-      }
+      const existingUsage = usageResult.recordset || [];
 
       let totalCost = 0;
 
-      for (const item of lockedStocks) {
-        const lineCost = Number(
-          (item.required_quantity * item.average_cost).toFixed(2),
+      if (existingUsage.length > 0) {
+        // Existing deductions must match the current recipe requirements.
+        const existingMap = new Map(
+          existingUsage.map((item) => [Number(item.inventory_item_id), item]),
         );
-        totalCost += lineCost;
 
-        await new sql.Request(transaction)
-          .input("stockId", sql.BigInt, item.stock_id)
-          .input("restaurantId", sql.BigInt, membership.restaurant_id)
-          .input("branchId", sql.BigInt, currentOrder.branch_id)
-          .input("quantityAfter", sql.Decimal(18, 3), item.quantity_after)
-          .query(`
-            UPDATE branch_inventory
-            SET current_quantity = @quantityAfter
-            WHERE id = @stockId
-              AND restaurant_id = @restaurantId
-              AND branch_id = @branchId
-          `);
+        const requirementMap = new Map(
+          requirements.map((item) => [Number(item.inventory_item_id), item]),
+        );
 
-        await new sql.Request(transaction)
-          .input("restaurantId", sql.BigInt, membership.restaurant_id)
-          .input("branchId", sql.BigInt, currentOrder.branch_id)
-          .input("itemId", sql.BigInt, item.inventory_item_id)
-          .input("quantity", sql.Decimal(18, 3), item.required_quantity)
-          .input("before", sql.Decimal(18, 3), item.quantity_before)
-          .input("after", sql.Decimal(18, 3), item.quantity_after)
-          .input("unitCost", sql.Decimal(18, 2), item.average_cost)
-          .input("orderId", sql.BigInt, orderId)
-          .input("userId", sql.BigInt, req.user.userId)
-          .input(
-            "notes",
-            sql.NVarChar(500),
-            `Recipe consumption for order ${orderId}`,
-          ).query(`
-            INSERT INTO stock_transactions (
-              restaurant_id,
-              branch_id,
-              inventory_item_id,
-              transaction_type,
-              quantity,
-              quantity_before,
-              quantity_after,
-              unit_cost,
-              reference_type,
-              reference_id,
-              notes,
-              created_by_user_id
-            )
-            VALUES (
-              @restaurantId,
-              @branchId,
-              @itemId,
-              'USAGE',
-              @quantity,
-              @before,
-              @after,
-              @unitCost,
-              'ORDER',
-              @orderId,
-              @notes,
-              @userId
-            )
-          `);
+        const mismatch = [];
 
-        inventoryConsumption.deductedItems.push({
-          inventory_item_id: item.inventory_item_id,
-          item_name: item.item_name,
-          unit: item.unit,
-          quantity_deducted: item.required_quantity,
-          quantity_remaining: item.quantity_after,
-          unit_cost: item.average_cost,
-          total_cost: lineCost,
-        });
+        for (const requirement of requirements) {
+          const existing = existingMap.get(
+            Number(requirement.inventory_item_id),
+          );
+
+          if (!existing) {
+            mismatch.push(requirement.item_name);
+            continue;
+          }
+
+          const existingQuantity = roundQuantity(Number(existing.quantity));
+
+          const requiredQuantity = roundQuantity(
+            Number(requirement.required_quantity),
+          );
+
+          if (existingQuantity !== requiredQuantity) {
+            mismatch.push(requirement.item_name);
+          }
+
+          if (
+            !Number.isFinite(Number(existing.unit_cost)) ||
+            Number(existing.unit_cost) < 0
+          ) {
+            mismatch.push(`${requirement.item_name} (invalid unit cost)`);
+          }
+        }
+
+        // Also detect usage records that are not part of the current recipe.
+        for (const existing of existingUsage) {
+          if (!requirementMap.has(Number(existing.inventory_item_id))) {
+            mismatch.push(
+              `Unexpected inventory item ${existing.inventory_item_id}`,
+            );
+          }
+        }
+
+        if (
+          mismatch.length > 0 ||
+          existingUsage.length !== requirements.length
+        ) {
+          const error = new Error(
+            `Existing inventory usage does not match the recipe requirements for order ${orderId}. Stock was not changed. Please reconcile these records before completing the order.`,
+          );
+
+          error.statusCode = 409;
+          throw error;
+        }
+
+        // Reuse existing deductions. Do not update stock or insert transactions.
+        for (const requirement of requirements) {
+          const existing = existingMap.get(
+            Number(requirement.inventory_item_id),
+          );
+
+          const quantity = Number(existing.quantity);
+          const unitCost = Number(existing.unit_cost);
+
+          const lineCost = Number((quantity * unitCost).toFixed(2));
+
+          totalCost += lineCost;
+
+          inventoryConsumption.deductedItems.push({
+            inventory_item_id: requirement.inventory_item_id,
+            item_name: requirement.item_name,
+            unit: requirement.unit,
+            quantity_deducted: quantity,
+            quantity_remaining: Number(existing.quantity_after),
+            unit_cost: unitCost,
+            total_cost: lineCost,
+            already_deducted: true,
+          });
+        }
+      } else {
+        // No previous usage exists: perform the normal stock deduction.
+        const lockedStocks = [];
+        const insufficient = [];
+
+        for (const requirement of requirements) {
+          const stockResult = await new sql.Request(transaction)
+            .input("restaurantId", sql.BigInt, membership.restaurant_id)
+            .input("branchId", sql.BigInt, currentOrder.branch_id)
+            .input("itemId", sql.BigInt, requirement.inventory_item_id).query(`
+              SELECT TOP (1)
+                id,
+                current_quantity,
+                average_cost
+              FROM branch_inventory WITH (UPDLOCK, HOLDLOCK)
+              WHERE restaurant_id = @restaurantId
+                AND branch_id = @branchId
+                AND inventory_item_id = @itemId
+                AND is_active = 1
+            `);
+
+          const stock = stockResult.recordset[0] || null;
+          const available = stock ? Number(stock.current_quantity || 0) : 0;
+
+          const required = Number(requirement.required_quantity);
+
+          if (!stock || available + 0.000001 < required) {
+            insufficient.push({
+              inventory_item_id: requirement.inventory_item_id,
+              item_name: requirement.item_name,
+              unit: requirement.unit,
+              required_quantity: required,
+              available_quantity: available,
+              short_quantity: roundQuantity(Math.max(0, required - available)),
+            });
+          } else {
+            lockedStocks.push({
+              ...requirement,
+              stock_id: stock.id,
+              quantity_before: available,
+              quantity_after: roundQuantity(available - required),
+              average_cost: Number(stock.average_cost || 0),
+            });
+          }
+        }
+
+        if (insufficient.length > 0) {
+          const error = new Error(
+            "Insufficient ingredient stock. Order was not completed.",
+          );
+
+          error.statusCode = 409;
+          error.stockShortages = insufficient;
+          throw error;
+        }
+
+        for (const item of lockedStocks) {
+          const lineCost = Number(
+            (item.required_quantity * item.average_cost).toFixed(2),
+          );
+
+          totalCost += lineCost;
+
+          await new sql.Request(transaction)
+            .input("stockId", sql.BigInt, item.stock_id)
+            .input("restaurantId", sql.BigInt, membership.restaurant_id)
+            .input("branchId", sql.BigInt, currentOrder.branch_id)
+            .input("quantityAfter", sql.Decimal(18, 3), item.quantity_after)
+            .query(`
+              UPDATE branch_inventory
+              SET current_quantity = @quantityAfter
+              WHERE id = @stockId
+                AND restaurant_id = @restaurantId
+                AND branch_id = @branchId
+            `);
+
+          await new sql.Request(transaction)
+            .input("restaurantId", sql.BigInt, membership.restaurant_id)
+            .input("branchId", sql.BigInt, currentOrder.branch_id)
+            .input("itemId", sql.BigInt, item.inventory_item_id)
+            .input("quantity", sql.Decimal(18, 3), item.required_quantity)
+            .input("before", sql.Decimal(18, 3), item.quantity_before)
+            .input("after", sql.Decimal(18, 3), item.quantity_after)
+            .input("unitCost", sql.Decimal(18, 2), item.average_cost)
+            .input("orderId", sql.BigInt, orderId)
+            .input("userId", sql.BigInt, req.user.userId)
+            .input(
+              "notes",
+              sql.NVarChar(500),
+              `Recipe consumption for order ${orderId}`,
+            ).query(`
+              INSERT INTO stock_transactions (
+                restaurant_id,
+                branch_id,
+                inventory_item_id,
+                transaction_type,
+                quantity,
+                quantity_before,
+                quantity_after,
+                unit_cost,
+                reference_type,
+                reference_id,
+                notes,
+                created_by_user_id
+              )
+              VALUES (
+                @restaurantId,
+                @branchId,
+                @itemId,
+                'USAGE',
+                @quantity,
+                @before,
+                @after,
+                @unitCost,
+                'ORDER',
+                @orderId,
+                @notes,
+                @userId
+              )
+            `);
+
+          inventoryConsumption.deductedItems.push({
+            inventory_item_id: item.inventory_item_id,
+            item_name: item.item_name,
+            unit: item.unit,
+            quantity_deducted: item.required_quantity,
+            quantity_remaining: item.quantity_after,
+            unit_cost: item.average_cost,
+            total_cost: lineCost,
+            already_deducted: false,
+          });
+        }
       }
 
       totalCost = Number(totalCost.toFixed(2));
       inventoryConsumption.totalCost = totalCost;
 
+      // Create or reuse the COGS journal entry.
       if (totalCost > 0) {
-        inventoryConsumption.journalEntry = await createJournalEntry(
-          transaction,
-          {
-            restaurantId: membership.restaurant_id,
-            branchId: currentOrder.branch_id,
-            entryDate: new Date().toISOString().slice(0, 10),
-            description: `Recipe ingredient consumption for order ${orderId}`,
-            sourceType: "ORDER_COGS",
-            sourceId: orderId,
-            userId: req.user.userId,
-            lines: [
-              {
-                accountCode: "5001",
-                debit: totalCost,
-                credit: 0,
-                description: `Cost of goods sold for order ${orderId}`,
-              },
-              {
-                accountCode: "1004",
-                debit: 0,
-                credit: totalCost,
-                description: `Inventory consumed for order ${orderId}`,
-              },
-            ],
-          },
-        );
+        const journalResult = await new sql.Request(transaction)
+          .input("restaurantId", sql.BigInt, membership.restaurant_id)
+          .input("branchId", sql.BigInt, currentOrder.branch_id)
+          .input("orderId", sql.BigInt, orderId).query(`
+            SELECT TOP (1)
+              id,
+              entry_number,
+              status
+            FROM journal_entries WITH (UPDLOCK, HOLDLOCK)
+            WHERE restaurant_id = @restaurantId
+              AND branch_id = @branchId
+              AND source_type = 'ORDER_COGS'
+              AND source_id = @orderId
+            ORDER BY id DESC
+          `);
+
+        const existingJournal = journalResult.recordset[0] || null;
+
+        if (existingJournal) {
+          if (existingJournal.status !== "POSTED") {
+            const error = new Error(
+              `An existing COGS journal entry for order ${orderId} is not POSTED. Please reconcile it before completing the order.`,
+            );
+
+            error.statusCode = 409;
+            throw error;
+          }
+
+          inventoryConsumption.journalEntry = {
+            journalId: existingJournal.id,
+            entryNumber: existingJournal.entry_number,
+            status: existingJournal.status,
+            reused: true,
+          };
+        } else {
+          inventoryConsumption.journalEntry = await createJournalEntry(
+            transaction,
+            {
+              restaurantId: membership.restaurant_id,
+              branchId: currentOrder.branch_id,
+              entryDate: new Date().toISOString().slice(0, 10),
+              description: `Recipe ingredient consumption for order ${orderId}`,
+              sourceType: "ORDER_COGS",
+              sourceId: orderId,
+              userId: req.user.userId,
+              lines: [
+                {
+                  accountCode: "5001",
+                  debit: totalCost,
+                  credit: 0,
+                  description: `Cost of goods sold for order ${orderId}`,
+                },
+                {
+                  accountCode: "1004",
+                  debit: 0,
+                  credit: totalCost,
+                  description: `Inventory consumed for order ${orderId}`,
+                },
+              ],
+            },
+          );
+        }
       }
     }
 
@@ -873,13 +1024,12 @@ exports.updateOrderStatus = async (req, res) => {
 
     console.error("Update order status error:", error);
 
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message || "Unable to update order status.",
     });
   }
 };
-
 
 // ==========================================
 // CREATE PARCEL REQUEST
@@ -938,7 +1088,7 @@ exports.createParcelConversion = async (req, res) => {
 
     const membership = await getMembership(
       req.user.userId,
-      req.user.membershipId
+      req.user.membershipId,
     );
 
     if (!membership) {
@@ -970,9 +1120,7 @@ exports.createParcelConversion = async (req, res) => {
       .input("restaurantId", sql.BigInt, membership.restaurant_id);
 
     const branchCondition =
-      membership.branch_id !== null
-        ? "AND branch_id = @branchId"
-        : "";
+      membership.branch_id !== null ? "AND branch_id = @branchId" : "";
 
     if (membership.branch_id !== null) {
       orderRequest.input("branchId", sql.BigInt, membership.branch_id);
@@ -1026,8 +1174,7 @@ exports.createParcelConversion = async (req, res) => {
     const existingParcel = await new sql.Request(transaction)
       .input("orderId", sql.BigInt, orderId)
       .input("restaurantId", sql.BigInt, membership.restaurant_id)
-      .input("branchId", sql.BigInt, order.branch_id)
-      .query(`
+      .input("branchId", sql.BigInt, order.branch_id).query(`
         SELECT TOP (1) id
         FROM order_parcel_conversions WITH (UPDLOCK, HOLDLOCK)
         WHERE order_id = @orderId
@@ -1050,8 +1197,7 @@ exports.createParcelConversion = async (req, res) => {
     const orderItemsResult = await new sql.Request(transaction)
       .input("orderId", sql.BigInt, orderId)
       .input("restaurantId", sql.BigInt, membership.restaurant_id)
-      .input("branchId", sql.BigInt, order.branch_id)
-      .query(`
+      .input("branchId", sql.BigInt, order.branch_id).query(`
         SELECT id, quantity, item_name
         FROM order_items
         WHERE order_id = @orderId
@@ -1060,28 +1206,23 @@ exports.createParcelConversion = async (req, res) => {
       `);
 
     const orderItemsMap = new Map(
-      orderItemsResult.recordset.map((item) => [
-        Number(item.id),
-        item,
-      ])
+      orderItemsResult.recordset.map((item) => [Number(item.id), item]),
     );
 
     let totalPackedQuantity = 0;
 
     for (const item of items) {
-      const originalItem = orderItemsMap.get(
-        Number(item.order_item_id)
-      );
+      const originalItem = orderItemsMap.get(Number(item.order_item_id));
 
       if (!originalItem) {
         throw new Error(
-          `Order item ${item.order_item_id} does not belong to this order.`
+          `Order item ${item.order_item_id} does not belong to this order.`,
         );
       }
 
       if (Number(item.packed_quantity) > Number(originalItem.quantity)) {
         throw new Error(
-          `Packed quantity exceeds the ordered quantity for ${originalItem.item_name}.`
+          `Packed quantity exceeds the ordered quantity for ${originalItem.item_name}.`,
         );
       }
 
@@ -1091,8 +1232,7 @@ exports.createParcelConversion = async (req, res) => {
     // Read packaging settings for this branch.
     const settingsResult = await new sql.Request(transaction)
       .input("restaurantId", sql.BigInt, membership.restaurant_id)
-      .input("branchId", sql.BigInt, order.branch_id)
-      .query(`
+      .input("branchId", sql.BigInt, order.branch_id).query(`
         SELECT TOP (1)
           packaging_charge_enabled,
           packaging_charge_type,
@@ -1122,11 +1262,10 @@ exports.createParcelConversion = async (req, res) => {
 
     const packagingChargeTotal = chargeEnabled
       ? Number(
-          (
-            chargeType === "PER_PARCEL"
-              ? chargeRate
-              : chargeRate * totalPackedQuantity
-          ).toFixed(2)
+          (chargeType === "PER_PARCEL"
+            ? chargeRate
+            : chargeRate * totalPackedQuantity
+          ).toFixed(2),
         )
       : 0;
 
@@ -1139,8 +1278,7 @@ exports.createParcelConversion = async (req, res) => {
       .input("chargeAmount", sql.Decimal(12, 2), chargeEnabled ? chargeRate : 0)
       .input("chargeTotal", sql.Decimal(12, 2), packagingChargeTotal)
       .input("userId", sql.BigInt, req.user.userId)
-      .input("notes", sql.NVarChar(500), notes || null)
-      .query(`
+      .input("notes", sql.NVarChar(500), notes || null).query(`
         INSERT INTO order_parcel_conversions (
           restaurant_id,
           branch_id,
@@ -1179,11 +1317,7 @@ exports.createParcelConversion = async (req, res) => {
       await new sql.Request(transaction)
         .input("conversionId", sql.BigInt, parcelConversionId)
         .input("orderItemId", sql.BigInt, item.order_item_id)
-        .input(
-          "packedQuantity",
-          sql.Decimal(10, 3),
-          item.packed_quantity
-        )
+        .input("packedQuantity", sql.Decimal(10, 3), item.packed_quantity)
         .query(`
           INSERT INTO order_parcel_items (
             parcel_conversion_id,
@@ -1228,13 +1362,14 @@ exports.createParcelConversion = async (req, res) => {
 
     console.error("Create parcel request error:", error);
 
-    return res.status(error.message?.startsWith("Order item") ? 400 : 500).json({
-      success: false,
-      message: error.message || "Unable to create parcel request.",
-    });
+    return res
+      .status(error.message?.startsWith("Order item") ? 400 : 500)
+      .json({
+        success: false,
+        message: error.message || "Unable to create parcel request.",
+      });
   }
 };
-
 
 // ==========================================
 // MARK PARCEL AS PACKED
@@ -1254,7 +1389,7 @@ exports.markParcelPacked = async (req, res) => {
 
     const membership = await getMembership(
       req.user.userId,
-      req.user.membershipId
+      req.user.membershipId,
     );
 
     if (!membership) {
@@ -1282,9 +1417,7 @@ exports.markParcelPacked = async (req, res) => {
       .input("userId", sql.BigInt, req.user.userId);
 
     const branchCondition =
-      membership.branch_id !== null
-        ? "AND branch_id = @branchId"
-        : "";
+      membership.branch_id !== null ? "AND branch_id = @branchId" : "";
 
     if (membership.branch_id !== null) {
       request.input("branchId", sql.BigInt, membership.branch_id);
@@ -1325,7 +1458,6 @@ exports.markParcelPacked = async (req, res) => {
   }
 };
 
-
 // ==========================================
 // HAND OVER PARCEL
 // PATCH /api/orders/:id/parcel/hand-over
@@ -1344,7 +1476,7 @@ exports.handOverParcel = async (req, res) => {
 
     const membership = await getMembership(
       req.user.userId,
-      req.user.membershipId
+      req.user.membershipId,
     );
 
     if (!membership) {
@@ -1371,9 +1503,7 @@ exports.handOverParcel = async (req, res) => {
       .input("restaurantId", sql.BigInt, membership.restaurant_id);
 
     const branchCondition =
-      membership.branch_id !== null
-        ? "AND branch_id = @branchId"
-        : "";
+      membership.branch_id !== null ? "AND branch_id = @branchId" : "";
 
     if (membership.branch_id !== null) {
       request.input("branchId", sql.BigInt, membership.branch_id);
